@@ -19,6 +19,20 @@ header { display: flex; align-items: center; justify-content: space-between; pad
 .mine { align-self: flex-end; background: #1f6feb; color: #fff; }
 .theirs { align-self: flex-start; background: #fff; border: 1px solid #d1d9e0; }
 .pending { opacity: .6; }
+.failed { opacity: .6; border: 1px dashed #cf222e; }
+.system { align-self: center; max-width: 90%; background: #eef1f4; color: #3d444d; font-size: 13px; text-align: center; }
+.meta { font-size: 11px; color: #59636e; align-self: flex-end; margin-top: -4px; }
+.status { font-size: 12px; font-weight: 400; opacity: .9; }
+.typing { min-height: 18px; padding: 0 14px; font-size: 12px; color: #59636e; background: #f6f8fa; }
+.rating:empty { display: none; }
+.rating { padding: 10px 14px; border-top: 1px solid #d1d9e0; display: flex; flex-direction: column; gap: 6px; }
+.rating-q, .rating-thanks { margin: 0; font-weight: 600; }
+.stars { display: flex; gap: 4px; }
+.star { border: 0; background: none; font-size: 26px; line-height: 1; color: #d1d9e0; cursor: pointer; padding: 0 2px; }
+.star.on { color: #d4a72c; }
+.rating-comment { resize: none; height: 44px; }
+.rating-submit { align-self: flex-start; border: 0; border-radius: 8px; padding: 6px 12px; background: #1f6feb; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.rating-submit:disabled { opacity: .5; cursor: default; }
 .error { margin: 0; padding: 8px 12px; background: #ffebe9; color: #82071e; }
 .composer { display: flex; gap: 8px; padding: 10px; border-top: 1px solid #d1d9e0; }
 textarea { flex: 1; resize: none; border: 1px solid #d1d9e0; border-radius: 8px; padding: 8px; font: inherit; }

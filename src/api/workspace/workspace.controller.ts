@@ -1,0 +1,95 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import type { Request } from 'express';
+import { z } from 'zod';
+import { Agent, AgentContext, AgentGuard, requireRole } from '../auth/agent-token';
+import { clientIp, parse, uuid } from '../common/http';
+import { businessHoursSchema } from './business-hours';
+import { WorkspaceService } from './workspace.service';
+
+const shortcut = z.string().regex(/^[a-z0-9_-]{1,32}$/, 'lowercase letters, digits, - and _ only');
+
+@Controller('v1')
+@UseGuards(AgentGuard)
+export class WorkspaceController {
+  constructor(private ws: WorkspaceService) {}
+
+  @Get('workspace')
+  get(@Agent() agent: AgentContext) {
+    return this.ws.get(agent);
+  }
+
+  @Patch('workspace')
+  update(@Agent() agent: AgentContext, @Body() body: unknown, @Req() req: Request) {
+    requireRole(agent, 'admin');
+    return this.ws.update(agent, parse(z.object({
+      name: z.string().trim().min(1).max(200).optional(),
+      businessHours: businessHoursSchema.nullable().optional(),
+      awayMessage: z.string().trim().min(1).max(1000).optional(),
+      greeting: z.string().trim().min(1).max(500).optional(),
+      csatEnabled: z.boolean().optional(),
+    }), body), clientIp(req));
+  }
+
+  // Saved replies
+  @Get('canned-responses')
+  replies(@Agent() agent: AgentContext) {
+    return this.ws.listReplies(agent);
+  }
+
+  @Post('canned-responses')
+  createReply(@Agent() agent: AgentContext, @Body() body: unknown) {
+    return this.ws.createReply(agent, parse(z.object({
+      title: z.string().trim().min(1).max(200), shortcut, body: z.string().trim().min(1).max(10_000),
+    }), body));
+  }
+
+  @Patch('canned-responses/:id')
+  updateReply(@Agent() agent: AgentContext, @Param('id') id: string, @Body() body: unknown) {
+    return this.ws.updateReply(agent, parse(uuid, id), parse(z.object({
+      title: z.string().trim().min(1).max(200).optional(), shortcut: shortcut.optional(), body: z.string().trim().min(1).max(10_000).optional(),
+    }), body));
+  }
+
+  @Delete('canned-responses/:id')
+  deleteReply(@Agent() agent: AgentContext, @Param('id') id: string) {
+    return this.ws.deleteReply(agent, parse(uuid, id));
+  }
+
+  // Labels
+  @Get('labels')
+  labels(@Agent() agent: AgentContext) {
+    return this.ws.listLabels(agent);
+  }
+
+  @Post('labels')
+  createLabel(@Agent() agent: AgentContext, @Body() body: unknown) {
+    requireRole(agent, 'admin');
+    return this.ws.createLabel(agent, parse(z.object({
+      name: z.string().trim().min(1).max(50),
+      color: z.enum(['gray', 'blue', 'green', 'yellow', 'orange', 'red', 'purple']).default('gray'),
+    }), body));
+  }
+
+  @Delete('labels/:id')
+  deleteLabel(@Agent() agent: AgentContext, @Param('id') id: string) {
+    requireRole(agent, 'admin');
+    return this.ws.deleteLabel(agent, parse(uuid, id));
+  }
+
+  @Put('conversations/:id/labels/:labelId')
+  @HttpCode(200)
+  addLabel(@Agent() agent: AgentContext, @Param('id') id: string, @Param('labelId') labelId: string) {
+    return this.ws.setConversationLabel(agent, parse(uuid, id), parse(uuid, labelId), true);
+  }
+
+  @Delete('conversations/:id/labels/:labelId')
+  removeLabel(@Agent() agent: AgentContext, @Param('id') id: string, @Param('labelId') labelId: string) {
+    return this.ws.setConversationLabel(agent, parse(uuid, id), parse(uuid, labelId), false);
+  }
+
+  // Satisfaction report
+  @Get('reports/csat')
+  csat(@Agent() agent: AgentContext, @Query('days') days?: string) {
+    return this.ws.csatSummary(agent, parse(z.coerce.number().int().min(1).max(365).default(30), days));
+  }
+}

@@ -18,17 +18,19 @@ import { WidgetController, WidgetGuard } from './identity/widget.controller';
 import { RealtimeGateway } from './realtime/realtime.gateway';
 import { TicketsController } from './tickets/tickets.controller';
 import { TicketsService } from './tickets/tickets.service';
+import { WorkspaceController } from './workspace/workspace.controller';
+import { WorkspaceService } from './workspace/workspace.service';
 
 /** Modular monolith: one deployable, with modules split by folder. */
 @Module({
   controllers: [
     HealthController, AuthController, AppsController, WidgetController,
-    ConversationsController, TicketsController, AuditController,
+    ConversationsController, TicketsController, AuditController, WorkspaceController,
   ],
   providers: [
     Db, AuditService, MailerService, EphemeralStore, RealtimeGateway,
     AgentGuard, AuthService, AppsService, IdentityService, WidgetGuard,
-    ConversationsService, TicketsService, SweeperService,
+    ConversationsService, TicketsService, SweeperService, WorkspaceService,
   ],
 })
 export class AppModule {}

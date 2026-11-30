@@ -13,6 +13,8 @@ before(async () => {
   env = await startTestEnv();
   req = api(env.url);
   owner = await signupWorkspace(req, 'Shop');
+  // An agent is on duty, so no automatic away replies appear in these tests.
+  await req('POST', '/v1/me/availability', { token: owner.token, body: { available: true } });
   const created = await createWebApp(req, owner.token);
   widgetKey = created.app.widgetKey;
   key = created.signingKey;

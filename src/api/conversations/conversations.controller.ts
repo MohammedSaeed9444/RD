@@ -15,6 +15,7 @@ export class ConversationsController {
       status: z.enum(['open', 'pending', 'resolved', 'closed']).optional(),
       assignee: z.enum(['me', 'unassigned']).optional(),
       q: z.string().max(200).optional(),
+      label: uuid.optional(),
     }), query);
     return this.conversations.listForAgent(agent, filter);
   }

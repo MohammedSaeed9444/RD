@@ -4,7 +4,7 @@ import { config } from '../config';
 
 export type Tx = PoolClient;
 /** Registers work to run only after the transaction commits (events, emails). */
-export type AfterCommit = (fn: () => void | Promise<void>) => void;
+export type AfterCommit = (fn: () => unknown) => void;
 
 @Injectable()
 export class Db implements OnModuleDestroy {
@@ -30,7 +30,7 @@ export class Db implements OnModuleDestroy {
 
   private async run<T>(pool: Pool, workspaceId: string | null, fn: (tx: Tx, after: AfterCommit) => Promise<T>) {
     const client = await pool.connect();
-    const pending: Array<() => void | Promise<void>> = [];
+    const pending: Array<() => unknown> = [];
     let result: T;
     try {
       await client.query('begin');

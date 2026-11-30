@@ -5,6 +5,7 @@ import { fail } from '../common/http';
 import { MailerService } from '../common/mailer.service';
 import { AfterCommit, Db, Tx } from '../db/db.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { WorkspaceService } from '../workspace/workspace.service';
 import { Actor, ConversationStatus, canMove, conversationMoves } from './state-machine';
 
 export function toMessage(r: any) {
@@ -30,9 +31,13 @@ export function toConversation(r: any) {
     subject: r.subject,
     lastMessageAt: r.last_message_at,
     previousConversationId: r.previous_conversation_id,
+    customerLastRead: r.customer_last_read,
+    agentLastRead: r.agent_last_read,
     createdAt: r.created_at,
   };
 }
+
+const AWAY_REPLY_EVERY_HOURS = 12;
 
 interface NewMessage {
   senderType: 'customer' | 'agent' | 'system';
@@ -45,7 +50,26 @@ interface NewMessage {
 
 @Injectable()
 export class ConversationsService {
-  constructor(private db: Db, private realtime: RealtimeGateway, private mailer: MailerService) {}
+  constructor(
+    private db: Db,
+    private realtime: RealtimeGateway,
+    private mailer: MailerService,
+    private workspace: WorkspaceService,
+  ) {}
+
+  /**
+   * Outside business hours, or with nobody available, the customer gets the
+   * workspace's away message, at most once every 12 hours per conversation.
+   */
+  private async maybeAwayReply(tx: Tx, after: AfterCommit, workspaceId: string, conv: any) {
+    const a = await this.workspace.availability(tx);
+    if (a.online) return;
+    const recent = await tx.query(
+      `select 1 from messages where conversation_id = $1 and sender_type = 'system' and not is_internal
+         and created_at > now() - make_interval(hours => $2) limit 1`, [conv.id, AWAY_REPLY_EVERY_HOURS]);
+    if (recent.rowCount) return;
+    await this.insertMessage(tx, after, workspaceId, conv, { senderType: 'system', body: a.awayMessage });
+  }
 
   // ------------------------------------------------------------------ shared
 
@@ -104,16 +128,50 @@ export class ConversationsService {
   async listForCustomer(workspaceId: string, customerId: string) {
     return this.db.tenant(workspaceId, async (tx) => (await tx.query(
       `select c.*, (select body from messages m where m.conversation_id = c.id and not m.is_internal
-                    order by m.created_at desc limit 1) as last_body
+                    order by m.created_at desc limit 1) as last_body,
+              exists (select 1 from csat_responses s where s.conversation_id = c.id) as rated
        from conversations c where c.customer_id = $1 order by c.created_at desc limit 50`,
-      [customerId])).rows.map((r) => ({ ...toConversation(r), lastMessage: r.last_body })));
+      [customerId])).rows.map((r) => ({ ...toConversation(r), lastMessage: r.last_body, rated: r.rated })));
+  }
+
+  /** Marks the conversation read by the customer and tells the agents (read receipts). */
+  async markReadByCustomer(workspaceId: string, customerId: string, conversationId: string) {
+    return this.db.tenant(workspaceId, async (tx, after) => {
+      const row = (await tx.query(
+        'update conversations set customer_last_read = now() where id = $1 and customer_id = $2 returning customer_last_read',
+        [conversationId, customerId])).rows[0];
+      if (!row) fail(404, 'not_found');
+      after(() => this.realtime.server.to(`ws:${workspaceId}`).emit('conversation.read', { conversationId, by: 'customer', at: row.customer_last_read }));
+      return { conversationId, readAt: row.customer_last_read };
+    });
+  }
+
+  /** One rating per conversation, only once it is resolved or closed. */
+  async rateByCustomer(workspaceId: string, customerId: string, conversationId: string, rating: number, comment?: string) {
+    return this.db.tenant(workspaceId, async (tx, after) => {
+      const conv = (await tx.query('select * from conversations where id = $1 and customer_id = $2', [conversationId, customerId])).rows[0];
+      if (!conv) fail(404, 'not_found');
+      const enabled = (await tx.query('select csat_enabled from workspaces')).rows[0].csat_enabled;
+      if (!enabled) fail(409, 'ratings_disabled');
+      if (conv.status !== 'resolved' && conv.status !== 'closed') fail(409, 'not_resolved');
+      const row = (await tx.query(
+        `insert into csat_responses (id, workspace_id, conversation_id, customer_id, assignee_id, rating, comment)
+         values ($1, $2, $3, $4, $5, $6, $7) on conflict (conversation_id) do nothing returning *`,
+        [uuidv7(), workspaceId, conversationId, customerId, conv.assignee_id, rating, comment ?? null])).rows[0];
+      if (!row) fail(409, 'already_rated');
+      const out = { conversationId, rating: row.rating, comment: row.comment, createdAt: row.created_at };
+      after(() => this.realtime.server.to(`ws:${workspaceId}`).emit('csat.created', out));
+      return out;
+    });
   }
 
   async messagesForCustomer(workspaceId: string, customerId: string, conversationId: string, after?: string) {
-    return this.db.tenant(workspaceId, async (tx) => {
-      const own = await tx.query('select 1 from conversations where id = $1 and customer_id = $2', [conversationId, customerId]);
-      if (!own.rowCount) fail(404, 'not_found');
-      await tx.query('update conversations set customer_last_read = now() where id = $1', [conversationId]);
+    return this.db.tenant(workspaceId, async (tx, afterCommit) => {
+      const own = (await tx.query(
+        'update conversations set customer_last_read = now() where id = $1 and customer_id = $2 returning customer_last_read',
+        [conversationId, customerId])).rows[0];
+      if (!own) fail(404, 'not_found');
+      afterCommit(() => this.realtime.server.to(`ws:${workspaceId}`).emit('conversation.read', { conversationId, by: 'customer', at: own.customer_last_read }));
       return (await tx.query(
         `select * from messages where conversation_id = $1 and not is_internal and deleted_at is null
            and ($2::timestamptz is null or created_at > $2) order by created_at limit 500`,
@@ -141,6 +199,7 @@ export class ConversationsService {
       const { message } = await this.insertMessage(tx, after, workspaceId, conv, {
         senderType: 'customer', senderCustomerId: customerId, body, clientMessageId,
       });
+      await this.maybeAwayReply(tx, after, workspaceId, conv);
       const out = toConversation({ ...conv, last_message_at: message.createdAt });
       after(() => this.realtime.conversationUpdated(workspaceId, customerId, out));
       return { conversation: out, message };
@@ -165,6 +224,7 @@ export class ConversationsService {
         current = await this.transition(tx, after, workspaceId, conv, 'open', 'customer');
       }
       if (!duplicate) {
+        await this.maybeAwayReply(tx, after, workspaceId, conv);
         // Tickets are not reopened: their assignees are told and decide.
         const assignees = (await tx.query(
           `select distinct assignee_id from tickets where conversation_id = $1 and status not in ('resolved', 'closed') and assignee_id is not null`,
@@ -179,36 +239,47 @@ export class ConversationsService {
 
   // ------------------------------------------------------------------ agent side
 
-  async listForAgent(agent: AgentContext, filter: { status?: ConversationStatus; assignee?: 'me' | 'unassigned'; q?: string }) {
+  async listForAgent(agent: AgentContext, filter: { status?: ConversationStatus; assignee?: 'me' | 'unassigned'; q?: string; label?: string }) {
     return this.db.tenant(agent.workspaceId, async (tx) => (await tx.query(
       `select c.*, cu.name as customer_name, cu.email as customer_email, cu.kind as customer_kind,
          (select body from messages m where m.conversation_id = c.id order by m.created_at desc limit 1) as last_body,
-         (select count(*)::int from tickets t where t.conversation_id = c.id and t.status not in ('resolved', 'closed')) as open_tickets
+         (select count(*)::int from tickets t where t.conversation_id = c.id and t.status not in ('resolved', 'closed')) as open_tickets,
+         (select coalesce(json_agg(json_build_object('id', l.id, 'name', l.name, 'color', l.color) order by l.name), '[]')
+            from conversation_labels cl join labels l on l.id = cl.label_id where cl.conversation_id = c.id) as labels,
+         (select rating from csat_responses s where s.conversation_id = c.id) as rating
        from conversations c join customers cu on cu.id = c.customer_id
        where ($1::conversation_status is null or c.status = $1)
          and ($2::text is null or ($2 = 'me' and c.assignee_id = $3) or ($2 = 'unassigned' and c.assignee_id is null))
          and ($4::text is null or exists (select 1 from messages m where m.conversation_id = c.id
                                           and m.search @@ plainto_tsquery('simple', $4)))
+         and ($5::uuid is null or exists (select 1 from conversation_labels cl where cl.conversation_id = c.id and cl.label_id = $5))
        order by c.last_message_at desc nulls last limit 200`,
-      [filter.status ?? null, filter.assignee ?? null, agent.userId, filter.q ?? null])).rows.map((r) => ({
+      [filter.status ?? null, filter.assignee ?? null, agent.userId, filter.q ?? null, filter.label ?? null])).rows.map((r) => ({
       ...toConversation(r),
       customer: { name: r.customer_name, email: r.customer_email, kind: r.customer_kind },
       lastMessage: r.last_body,
       openTickets: r.open_tickets,
+      labels: r.labels,
+      rating: r.rating,
     })));
   }
 
   async getForAgent(agent: AgentContext, id: string) {
-    return this.db.tenant(agent.workspaceId, async (tx) => {
-      const conv = (await tx.query('select * from conversations where id = $1', [id])).rows[0];
+    return this.db.tenant(agent.workspaceId, async (tx, after) => {
+      const conv = (await tx.query('update conversations set agent_last_read = now() where id = $1 returning *', [id])).rows[0];
       if (!conv) fail(404, 'not_found');
-      await tx.query('update conversations set agent_last_read = now() where id = $1', [id]);
-      const [customer, messages, tickets] = await Promise.all([
-        tx.query('select id, kind, external_id, name, email, attributes, last_seen_at from customers where id = $1', [conv.customer_id]),
-        tx.query('select * from messages where conversation_id = $1 and deleted_at is null order by created_at limit 1000', [id]),
-        tx.query('select id, number, title, status, priority, assignee_id from tickets where conversation_id = $1 order by created_at', [id]),
-      ]);
-      return { ...toConversation(conv), customer: customer.rows[0], messages: messages.rows.map(toMessage), tickets: tickets.rows };
+      // Read receipt for the customer's widget.
+      after(() => this.realtime.server.to(`customer:${conv.customer_id}`).emit('conversation.read', { conversationId: id, by: 'agent', at: conv.agent_last_read }));
+      const customer = await tx.query('select id, kind, external_id, name, email, attributes, last_seen_at from customers where id = $1', [conv.customer_id]);
+      const messages = await tx.query('select * from messages where conversation_id = $1 and deleted_at is null order by created_at limit 1000', [id]);
+      const tickets = await tx.query('select id, number, title, status, priority, assignee_id from tickets where conversation_id = $1 order by created_at', [id]);
+      const labels = await tx.query(
+        'select l.id, l.name, l.color from conversation_labels cl join labels l on l.id = cl.label_id where cl.conversation_id = $1 order by l.name', [id]);
+      const csat = await tx.query('select rating, comment, created_at from csat_responses where conversation_id = $1', [id]);
+      return {
+        ...toConversation(conv), customer: customer.rows[0], messages: messages.rows.map(toMessage),
+        tickets: tickets.rows, labels: labels.rows, csat: csat.rows[0] ?? null,
+      };
     });
   }
 

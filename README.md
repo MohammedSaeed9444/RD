@@ -4,6 +4,13 @@ An embeddable customer-support platform: a chat widget for your customers' apps,
 an agent inbox, and tickets linked to conversations. Built from the design docs
 (roadmap, database schema, state machine, identity token flow, build plan).
 
+## Features
+
+- **Widget:** chat from inside the host app, as a guest or as a signed-in customer; online or away status; typing indicator; "Seen" receipts; a 1–5 star rating after a conversation is resolved.
+- **Agent inbox:** conversations with status, assignment and internal notes; saved replies (type `/shortcut` then Tab, with `{{customer.name}}`, `{{customer.email}}` and `{{agent.name}}` filled in); labels with a label filter; typing indicators and read receipts; tickets linked to conversations.
+- **Settings:** greeting, away message, business hours in the workspace's time zone, ratings on or off, saved replies, labels, apps and signing keys, team invites, audit log, and a satisfaction report (percent satisfied, average, recent comments).
+- **Automatic away reply:** outside business hours or when no agent is available, the customer gets the away message, at most once every 12 hours per conversation.
+
 ## Run it locally
 
 Requires Node.js 22 or later. No Docker or database install is needed: a real
@@ -34,6 +41,7 @@ Each test file starts its own throwaway PostgreSQL. The suite covers:
 - **Identity checks:** unknown app, disallowed origin (with the detail in the audit log), `alg: none`, wrong secret, wrong audience, missing `jti`, expired tokens, lifetimes over 10 minutes, token reuse, guest merge (once only), logout, key rotation and revocation, require-identity apps, rate limiting.
 - **Messaging:** idempotent retries, real-time delivery over WebSockets, internal notes never reaching customers, offline email.
 - **State machine:** customer replies reopen, disallowed moves are refused, ticket notes in conversations, the "resolve the conversation too?" prompt, timers, and linked conversations after closing.
+- **Agent essentials:** business-hours time zones, away replies, saved replies and their permissions, labels across workspaces, rating rules and the report, read receipts, and typing that only reaches people allowed to see the conversation.
 
 ## Layout
 

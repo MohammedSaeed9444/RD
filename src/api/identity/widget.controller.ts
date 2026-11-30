@@ -6,6 +6,7 @@ import type { Request } from 'express';
 import { z } from 'zod';
 import { bearer, clientIp, fail, parse, uuid } from '../common/http';
 import { ConversationsService } from '../conversations/conversations.service';
+import { WorkspaceService } from '../workspace/workspace.service';
 import { IdentityService, WidgetContext } from './identity.service';
 
 @Injectable()
@@ -31,7 +32,35 @@ const messageBody = z.object({
 /** Endpoints the embedded widget calls. Everything except /session needs a widget session. */
 @Controller('v1/widget')
 export class WidgetController {
-  constructor(private identity: IdentityService, private conversations: ConversationsService) {}
+  constructor(
+    private identity: IdentityService,
+    private conversations: ConversationsService,
+    private workspace: WorkspaceService,
+  ) {}
+
+  /** Greeting, away message, whether the team is online, and whether ratings are on. */
+  @Get('config')
+  @UseGuards(WidgetGuard)
+  config(@Widget() w: WidgetContext) {
+    return this.workspace.widgetConfig(w.workspaceId);
+  }
+
+  @Post('conversations/:id/read')
+  @HttpCode(200)
+  @UseGuards(WidgetGuard)
+  read(@Widget() w: WidgetContext, @Param('id') id: string) {
+    return this.conversations.markReadByCustomer(w.workspaceId, w.customerId, parse(uuid, id));
+  }
+
+  @Post('conversations/:id/rating')
+  @UseGuards(WidgetGuard)
+  rate(@Widget() w: WidgetContext, @Param('id') id: string, @Body() body: unknown) {
+    const input = parse(z.object({
+      rating: z.number().int().min(1).max(5),
+      comment: z.string().trim().max(2000).optional(),
+    }), body);
+    return this.conversations.rateByCustomer(w.workspaceId, w.customerId, parse(uuid, id), input.rating, input.comment || undefined);
+  }
 
   @Post('session')
   @HttpCode(200)

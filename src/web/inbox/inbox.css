@@ -45,3 +45,13 @@ table { border-collapse: collapse; width: 100%; } th, td { text-align: left; pad
 code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 pre { background: #f6f8fa; padding: 10px; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; }
 .empty { color: #59636e; padding: 24px; text-align: center; }
+.meta { color: #59636e; font-size: 12px; }
+.seen { align-self: flex-end; font-size: 11px; color: #59636e; margin-top: -4px; }
+.typing { min-height: 18px; font-size: 12px; color: #59636e; }
+.stars { color: #d4a72c; letter-spacing: 1px; }
+.label { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px; font-size: 12px; background: #eef1f4; }
+.label.blue { background: #ddf4ff; } .label.green { background: #dafbe1; } .label.yellow { background: #fff8c5; }
+.label.orange { background: #fff1e5; } .label.red { background: #ffebe9; } .label.purple { background: #fbefff; }
+.chip-x { border: 0; background: none; padding: 0 2px; line-height: 1; cursor: pointer; }
+.kpis { gap: 32px; } .kpi { font-size: 28px; font-weight: 700; }
+td.pre { white-space: pre-wrap; }

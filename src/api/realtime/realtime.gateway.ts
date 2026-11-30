@@ -1,5 +1,7 @@
 import { Logger } from '@nestjs/common';
-import { OnGatewayConnection, OnGatewayInit, WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
+import {
+  ConnectedSocket, MessageBody, OnGatewayConnection, OnGatewayInit, SubscribeMessage, WebSocketGateway, WebSocketServer,
+} from '@nestjs/websockets';
 import { createAdapter } from '@socket.io/redis-adapter';
 import Redis from 'ioredis';
 import { Server, Socket } from 'socket.io';
@@ -7,6 +9,8 @@ import { verifyAgentToken } from '../auth/agent-token';
 import { sha256 } from '../common/crypto';
 import { config } from '../config';
 import { Db } from '../db/db.service';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * One socket.io endpoint at /rt for both the widget and the agent inbox.
@@ -51,6 +55,41 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection {
     } catch (err) {
       this.log.error('connection failed', err as Error);
       socket.disconnect(true);
+    }
+  }
+
+  /**
+   * Typing indicator. A customer's typing goes to the agents; an agent's goes
+   * to the customer and the other agents (so two agents don't both reply).
+   * Each socket may only signal on conversations it is allowed to see.
+   * Payload: { conversationId, typing: boolean }.
+   */
+  @SubscribeMessage('typing')
+  async onTyping(@ConnectedSocket() socket: Socket, @MessageBody() body: { conversationId?: unknown; typing?: unknown }) {
+    const conversationId = typeof body?.conversationId === 'string' ? body.conversationId : null;
+    if (!conversationId || !UUID.test(conversationId)) return;
+    const typing = body.typing !== false;
+    const d = socket.data as { kind: 'agent' | 'widget'; workspaceId: string; customerId?: string; userId?: string; allowed?: Map<string, string> };
+    if (!d?.kind) return;
+
+    // Cache which conversations this socket may signal on, and their customer.
+    d.allowed ??= new Map();
+    let customerId = d.allowed.get(conversationId);
+    if (!customerId) {
+      const row = await this.db.tenant(d.workspaceId, async (tx) => (await tx.query(
+        'select customer_id from conversations where id = $1', [conversationId])).rows[0]);
+      if (!row || (d.kind === 'widget' && row.customer_id !== d.customerId)) return;
+      customerId = row.customer_id as string;
+      if (d.allowed.size > 200) d.allowed.clear();
+      d.allowed.set(conversationId, customerId);
+    }
+
+    if (d.kind === 'widget') {
+      socket.to(`ws:${d.workspaceId}`).emit('typing', { conversationId, who: 'customer', typing });
+    } else {
+      const payload = { conversationId, who: 'agent', userId: d.userId, typing };
+      socket.to(`customer:${customerId}`).emit('typing', { conversationId, who: 'agent', typing });
+      socket.to(`ws:${d.workspaceId}`).emit('typing', payload);
     }
   }
 
