@@ -1,0 +1,38 @@
+// Bundles the widget and the agent inbox into dist/web.
+import { build } from 'esbuild';
+import { copyFileSync, mkdirSync, statSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+
+const out = 'dist/web';
+mkdirSync(out, { recursive: true });
+
+await build({
+  entryPoints: ['src/web/widget/index.ts'],
+  outfile: `${out}/widget.js`,
+  bundle: true,
+  minify: true,
+  format: 'iife',
+  globalName: 'Widget',
+  target: ['es2020'],
+  sourcemap: true,
+});
+await build({
+  entryPoints: ['src/web/inbox/inbox.ts'],
+  outfile: `${out}/inbox.js`,
+  bundle: true,
+  minify: true,
+  format: 'iife',
+  target: ['es2020'],
+  sourcemap: true,
+});
+copyFileSync('src/web/inbox/inbox.html', `${out}/inbox.html`);
+copyFileSync('src/web/inbox/inbox.css', `${out}/inbox.css`);
+
+const gz = gzipSync(readFileSync(`${out}/widget.js`)).length;
+const budget = 60 * 1024;
+console.log(`widget.js: ${(statSync(`${out}/widget.js`).size / 1024).toFixed(1)} KB, ${(gz / 1024).toFixed(1)} KB gzipped (budget 60 KB)`);
+if (gz > budget) {
+  console.error('Widget is over its size budget.');
+  process.exit(1);
+}

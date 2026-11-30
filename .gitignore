@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.pgdata/
+.env
+examples/host-app/demo-config.json
+*.log

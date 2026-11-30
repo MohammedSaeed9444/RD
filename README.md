@@ -1,0 +1,73 @@
+# Support Platform: Phase 1 pilot MVP
+
+An embeddable customer-support platform: a chat widget for your customers' apps,
+an agent inbox, and tickets linked to conversations. Built from the design docs
+(roadmap, database schema, state machine, identity token flow, build plan).
+
+## Run it locally
+
+Requires Node.js 22 or later. No Docker or database install is needed: a real
+PostgreSQL 17 runs from an npm package.
+
+```
+npm install
+npm run db:start          # terminal 1: PostgreSQL on port 54329, data in .pgdata/
+npm run dev               # terminal 2: build, migrate, start the API on port 3000
+npm run demo:seed         # once: creates a demo workspace and app
+npm run demo:host         # terminal 3: a demo customer website on port 4000
+```
+
+Then open:
+
+- **Agent inbox:** http://localhost:3000/inbox (sign in as `owner@demo.test` / `demo-password-123`)
+- **Demo website with the widget:** http://localhost:4000 (sign in as Alice or Bob, or chat as a guest)
+
+## Tests
+
+```
+npm test
+```
+
+Each test file starts its own throwaway PostgreSQL. The suite covers:
+
+- **Tenant isolation:** every table with a `workspace_id` has forced row-level security; the app's database role cannot read or write another workspace; agents cannot open other workspaces' conversations.
+- **Identity checks:** unknown app, disallowed origin (with the detail in the audit log), `alg: none`, wrong secret, wrong audience, missing `jti`, expired tokens, lifetimes over 10 minutes, token reuse, guest merge (once only), logout, key rotation and revocation, require-identity apps, rate limiting.
+- **Messaging:** idempotent retries, real-time delivery over WebSockets, internal notes never reaching customers, offline email.
+- **State machine:** customer replies reopen, disallowed moves are refused, ticket notes in conversations, the "resolve the conversation too?" prompt, timers, and linked conversations after closing.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `migrations/` | SQL migrations: schema, row-level security policies, lookup functions, grants |
+| `src/api/` | NestJS modular monolith: `auth`, `apps`, `identity`, `conversations`, `tickets`, `realtime`, `common`, `db` |
+| `src/api/conversations/state-machine.ts` | The only list of allowed status moves |
+| `src/web/widget/` | Embeddable widget (shadow DOM, about 16 KB gzipped) |
+| `src/web/inbox/` | Agent inbox (plain TypeScript, no framework) |
+| `examples/host-app/` | Demo customer website that signs identity tokens |
+| `src/test/` | Integration tests |
+
+## Configuration
+
+Development uses safe defaults. With `NODE_ENV=production`, these are required:
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Connection as `app_user` (row-level security applies) |
+| `DATABASE_URL_SYSTEM` | Connection as the owning role, for migrations and timer sweeps |
+| `APP_DB_PASSWORD` | Password set on `app_user` by the migration runner |
+| `AGENT_JWT_SECRET` | Signs agent login tokens |
+| `SECRET_ENCRYPTION_KEY` | 32 bytes, base64; encrypts app signing secrets at rest |
+| `REDIS_URL` | Optional: shares WebSocket events and replay protection across instances |
+| `PUBLIC_URL`, `PORT` | Links in emails; listening port |
+
+## Not built yet
+
+These are in the Phase 1 plan but not in this code:
+
+- **Email provider:** emails (verification, invites, offline replies) print to the console until one is chosen.
+- **Attachments:** the table exists; upload and storage endpoints do not.
+- **Operator console:** the access-log table exists; the super-admin screens do not.
+- **Mobile SDKs:** the API supports mobile apps; the iOS and Android SDKs are Phase 2.
+- **Background job queue:** side effects run in-process after commit; BullMQ comes with Phase 2 webhooks.
+- **Production deployment:** no Dockerfile, CI pipeline or hosting setup yet (cloud provider is undecided).

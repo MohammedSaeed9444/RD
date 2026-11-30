@@ -1,0 +1,31 @@
+// All settings come from environment variables. Development defaults exist so
+// the app runs locally with no setup; production refuses to start without them.
+const isProd = process.env.NODE_ENV === 'production';
+
+function setting(name: string, devDefault: string): string {
+  const value = process.env[name];
+  if (value) return value;
+  if (isProd) throw new Error(`Missing required environment variable ${name}`);
+  return devDefault;
+}
+
+export const config = {
+  isProd,
+  port: Number(process.env.PORT ?? 3000),
+  publicUrl: process.env.PUBLIC_URL ?? `http://localhost:${process.env.PORT ?? 3000}`,
+
+  // The API connects as app_user, which cannot bypass row-level security.
+  dbApp: setting('DATABASE_URL', 'postgres://app_user:app_dev_password@localhost:54329/support'),
+  // Migrations and background sweeps connect as the owning role.
+  dbSystem: setting('DATABASE_URL_SYSTEM', 'postgres://postgres:postgres@localhost:54329/support'),
+  appUserPassword: setting('APP_DB_PASSWORD', 'app_dev_password'),
+
+  agentJwtSecret: setting('AGENT_JWT_SECRET', 'dev-only-agent-jwt-secret-change-me'),
+  // 32 bytes, base64. Stands in for a KMS data key: encrypts signing secrets at rest.
+  secretEncryptionKey: setting('SECRET_ENCRYPTION_KEY', Buffer.alloc(32, 7).toString('base64')),
+
+  redisUrl: process.env.REDIS_URL, // optional: enables multi-instance WebSockets and shared replay store
+
+  widgetSessionHours: Number(process.env.WIDGET_SESSION_HOURS ?? 24),
+  sweepIntervalMs: Number(process.env.SWEEP_INTERVAL_MS ?? 60_000),
+};

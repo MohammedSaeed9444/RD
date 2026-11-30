@@ -1,0 +1,34 @@
+import { Module } from '@nestjs/common';
+import { AppsController } from './apps/apps.controller';
+import { AppsService } from './apps/apps.service';
+import { AgentGuard } from './auth/agent-token';
+import { AuthController } from './auth/auth.controller';
+import { AuthService } from './auth/auth.service';
+import { AuditController } from './common/audit.controller';
+import { AuditService } from './common/audit.service';
+import { MailerService } from './common/mailer.service';
+import { EphemeralStore } from './common/stores';
+import { ConversationsController } from './conversations/conversations.controller';
+import { ConversationsService } from './conversations/conversations.service';
+import { SweeperService } from './conversations/sweeper.service';
+import { Db } from './db/db.service';
+import { HealthController } from './health.controller';
+import { IdentityService } from './identity/identity.service';
+import { WidgetController, WidgetGuard } from './identity/widget.controller';
+import { RealtimeGateway } from './realtime/realtime.gateway';
+import { TicketsController } from './tickets/tickets.controller';
+import { TicketsService } from './tickets/tickets.service';
+
+/** Modular monolith: one deployable, with modules split by folder. */
+@Module({
+  controllers: [
+    HealthController, AuthController, AppsController, WidgetController,
+    ConversationsController, TicketsController, AuditController,
+  ],
+  providers: [
+    Db, AuditService, MailerService, EphemeralStore, RealtimeGateway,
+    AgentGuard, AuthService, AppsService, IdentityService, WidgetGuard,
+    ConversationsService, TicketsService, SweeperService,
+  ],
+})
+export class AppModule {}

@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "api",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["dist/api/main.js"],
+      "port": 3000
+    },
+    {
+      "name": "demo-host",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["examples/host-app/server.mjs"],
+      "port": 4000
+    }
+  ]
+}
