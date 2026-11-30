@@ -14,6 +14,8 @@ const pg = new EmbeddedPostgres({
   password: process.env.PG_SUPERUSER_PASSWORD ?? 'postgres',
   port,
   persistent: true,
+  // UTF-8 regardless of the computer's locale, so Arabic and every other script can be stored.
+  initdbFlags: ['--encoding=UTF8', '--locale=C'],
   onLog: () => {},
 });
 

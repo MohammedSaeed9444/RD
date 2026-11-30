@@ -16,8 +16,16 @@ export class ConversationsController {
       assignee: z.enum(['me', 'unassigned']).optional(),
       q: z.string().max(200).optional(),
       label: uuid.optional(),
+      app: uuid.optional(),
+      sort: z.enum(['recent', 'waiting']).optional(),
     }), query);
     return this.conversations.listForAgent(agent, filter);
+  }
+
+  // Declared before ':id' so "counts" is not read as a conversation ID.
+  @Get('counts')
+  counts(@Agent() agent: AgentContext) {
+    return this.conversations.counts(agent);
   }
 
   @Get(':id')

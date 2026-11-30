@@ -10,6 +10,11 @@ export async function runMigrations(systemUrl = config.dbSystem, appUserPassword
   const client = new Client({ connectionString: systemUrl });
   await client.connect();
   try {
+    // Messages can be in any language (Arabic, for example), so the database must be UTF-8.
+    const encoding = (await client.query('show server_encoding')).rows[0].server_encoding;
+    if (encoding !== 'UTF8') {
+      throw new Error(`The database uses ${encoding}, which cannot store every language. Create it with ENCODING 'UTF8' (for example: initdb --encoding=UTF8).`);
+    }
     await client.query(`create table if not exists schema_migrations (
       name text primary key, applied_at timestamptz not null default now())`);
     const done = new Set((await client.query('select name from schema_migrations')).rows.map((r) => r.name));

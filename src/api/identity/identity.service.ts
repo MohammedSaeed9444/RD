@@ -18,6 +18,7 @@ export interface SessionRequest {
   widgetKey: string;
   identityToken?: string;
   guestToken?: string;
+  context?: { locale?: string; timeZone?: string; language?: string };
   origin?: string;
   ip: string | null;
   userAgent?: string;
@@ -180,6 +181,11 @@ export class IdentityService {
            values ($1, $2, 'guest', $3, $4, now()) returning *`,
           [uuidv7(), app.workspace_id, sha256(newGuestToken), app.app_id])).rows[0];
       }
+    }
+
+    const ctx = Object.fromEntries(Object.entries(req.context ?? {}).filter(([, v]) => typeof v === 'string' && v));
+    if (Object.keys(ctx).length) {
+      await tx.query('update customers set attributes = attributes || $2::jsonb where id = $1', [customer.id, JSON.stringify(ctx)]);
     }
 
     const sessionToken = randomToken('ws_');

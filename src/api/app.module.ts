@@ -9,6 +9,7 @@ import { AuditService } from './common/audit.service';
 import { MailerService } from './common/mailer.service';
 import { EphemeralStore } from './common/stores';
 import { ConversationsController } from './conversations/conversations.controller';
+import { CustomersController } from './customers/customers.controller';
 import { ConversationsService } from './conversations/conversations.service';
 import { SweeperService } from './conversations/sweeper.service';
 import { Db } from './db/db.service';
@@ -25,7 +26,7 @@ import { WorkspaceService } from './workspace/workspace.service';
 @Module({
   controllers: [
     HealthController, AuthController, AppsController, WidgetController,
-    ConversationsController, TicketsController, AuditController, WorkspaceController,
+    ConversationsController, TicketsController, AuditController, WorkspaceController, CustomersController,
   ],
   providers: [
     Db, AuditService, MailerService, EphemeralStore, RealtimeGateway,

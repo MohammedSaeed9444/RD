@@ -196,6 +196,50 @@ describe('identity token checks', () => {
     assert.equal(res.status, 403);
   });
 
+  test('a removed member loses access at once, even with an unexpired token', async () => {
+    const inv = await req('POST', '/v1/invitations', { token: owner.token, body: { email: 'leaver@example.com', role: 'agent' } });
+    const leaver = (await req('POST', '/v1/auth/accept-invite', { body: { token: inv.body.devToken, name: 'Leaver', password: 'leaver long password' } })).body;
+    assert.equal((await req('GET', '/v1/conversations', { token: leaver.token })).status, 200);
+
+    // Give them an open conversation, to check it is released.
+    const s = await session(identityToken(key, widgetKey, { sub: 'leaver-customer' }));
+    const conv = await req('POST', '/v1/widget/conversations', { token: s.body.sessionToken, body: { body: 'hi', clientMessageId: 'leaver-0001' } });
+    await req('POST', `/v1/conversations/${conv.body.conversation.id}/assign`, { token: owner.token, body: { userId: leaver.user.id } });
+
+    const { io } = await import('socket.io-client');
+    const sock = io(env.url, { path: '/rt', auth: { agentToken: leaver.token }, transports: ['websocket'], forceNew: true, reconnection: false });
+    await new Promise<void>((resolve, reject) => { sock.on('connect', () => resolve()); sock.on('connect_error', reject); });
+    const cut = new Promise((resolve) => sock.on('disconnect', resolve));
+
+    const removed = await req('DELETE', `/v1/members/${leaver.user.id}`, { token: owner.token });
+    assert.deepEqual(removed.body, { removed: leaver.user.id, conversationsUnassigned: 1 });
+    await cut; // their open inbox connection is closed
+
+    assert.equal((await req('GET', '/v1/conversations', { token: leaver.token })).status, 401);
+    const relogin = await req('POST', '/v1/auth/login', { body: { email: 'leaver@example.com', password: 'leaver long password' } });
+    assert.deepEqual([relogin.status, relogin.body.error], [403, 'no_workspace']);
+    const detail = await req('GET', `/v1/conversations/${conv.body.conversation.id}`, { token: owner.token });
+    assert.equal(detail.body.assigneeId, null);
+    const log = await env.system.query(`select data from audit_logs where action = 'member.removed' and target_id = $1`, [leaver.user.id]);
+    assert.equal(log.rows[0].data.conversationsUnassigned, 1);
+  });
+
+  test('roles come from the database: a demoted admin loses admin rights at once', async () => {
+    const inv = await req('POST', '/v1/invitations', { token: owner.token, body: { email: 'admin2@example.com', role: 'admin' } });
+    const admin = (await req('POST', '/v1/auth/accept-invite', { body: { token: inv.body.devToken, name: 'Admin Two', password: 'admin two long password' } })).body;
+    assert.equal((await req('GET', '/v1/audit-logs', { token: admin.token })).status, 200);
+
+    // Admins cannot change roles, remove the owner, or remove another admin.
+    assert.equal((await req('PATCH', `/v1/members/${admin.user.id}`, { token: admin.token, body: { role: 'admin' } })).status, 403);
+    const ownerId = (await req('GET', '/v1/me', { token: owner.token })).body.userId;
+    assert.equal((await req('DELETE', `/v1/members/${ownerId}`, { token: admin.token })).status, 403);
+    assert.equal((await req('DELETE', `/v1/members/${admin.user.id}`, { token: admin.token })).body.error, 'cannot_remove_self');
+
+    await req('PATCH', `/v1/members/${admin.user.id}`, { token: owner.token, body: { role: 'agent' } });
+    assert.equal((await req('GET', '/v1/audit-logs', { token: admin.token })).status, 403, 'the old token still says admin, but the database wins');
+    assert.equal((await req('GET', '/v1/me', { token: admin.token })).body.role, 'agent');
+  });
+
   test('rate limit: over 30 session requests a minute from one address', async () => {
     let last = 0;
     for (let i = 0; i < 35; i++) last = (await session()).status;

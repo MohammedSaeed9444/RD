@@ -143,14 +143,18 @@ export class WorkspaceService {
     return this.db.tenant(agent.workspaceId, async (tx, after) => {
       const conv = (await tx.query('select id, customer_id from conversations where id = $1', [conversationId])).rows[0];
       if (!conv) fail(404, 'not_found');
-      const label = await tx.query('select 1 from labels where id = $1', [labelId]);
-      if (!label.rowCount) fail(404, 'label_not_found');
-      if (on) {
-        await tx.query(
+      const label = (await tx.query('select name from labels where id = $1', [labelId])).rows[0];
+      if (!label) fail(404, 'label_not_found');
+      const changed = on
+        ? await tx.query(
           `insert into conversation_labels (workspace_id, conversation_id, label_id, added_by) values ($1, $2, $3, $4)
-           on conflict do nothing`, [agent.workspaceId, conversationId, labelId, agent.userId]);
-      } else {
-        await tx.query('delete from conversation_labels where conversation_id = $1 and label_id = $2', [conversationId, labelId]);
+           on conflict do nothing`, [agent.workspaceId, conversationId, labelId, agent.userId])
+        : await tx.query('delete from conversation_labels where conversation_id = $1 and label_id = $2', [conversationId, labelId]);
+      if (changed.rowCount) {
+        await tx.query(
+          `insert into conversation_events (id, workspace_id, conversation_id, actor_type, actor_user_id, kind, data)
+           values ($1, $2, $3, 'agent', $4, $5, $6)`,
+          [uuidv7(), agent.workspaceId, conversationId, agent.userId, on ? 'label_added' : 'label_removed', JSON.stringify({ labelId, name: label.name })]);
       }
       const labels = (await tx.query(
         'select l.* from conversation_labels cl join labels l on l.id = cl.label_id where cl.conversation_id = $1 order by l.name',

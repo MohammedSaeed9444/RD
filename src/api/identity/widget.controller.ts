@@ -69,6 +69,12 @@ export class WidgetController {
       widgetKey: z.string().min(1).max(100),
       identityToken: z.string().max(8192).optional(),
       guestToken: z.string().max(200).optional(),
+      // What the browser reports, shown to agents as contact properties.
+      context: z.object({
+        locale: z.string().max(35).optional(),
+        timeZone: z.string().max(64).optional(),
+        language: z.string().max(35).optional(),
+      }).optional(),
     }), body);
     return this.identity.createSession({
       ...input,

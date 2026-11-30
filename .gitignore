@@ -4,3 +4,4 @@ dist/
 .env
 examples/host-app/demo-config.json
 *.log
+.pgdata-win1252-backup/

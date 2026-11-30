@@ -5,7 +5,7 @@ import {
 import { createAdapter } from '@socket.io/redis-adapter';
 import Redis from 'ioredis';
 import { Server, Socket } from 'socket.io';
-import { verifyAgentToken } from '../auth/agent-token';
+import { currentMembership, verifyAgentToken } from '../auth/agent-token';
 import { sha256 } from '../common/crypto';
 import { config } from '../config';
 import { Db } from '../db/db.service';
@@ -37,7 +37,8 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection {
     const auth = (socket.handshake.auth ?? {}) as { sessionToken?: string; agentToken?: string };
     try {
       if (auth.agentToken) {
-        const agent = verifyAgentToken(auth.agentToken);
+        const claims = verifyAgentToken(auth.agentToken);
+        const agent = claims ? await currentMembership(this.db, claims) : null;
         if (!agent) return socket.disconnect(true);
         socket.data = { kind: 'agent', ...agent };
         await socket.join([`ws:${agent.workspaceId}`, `agent:${agent.userId}`]);
@@ -112,6 +113,12 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection {
 
   notifyAgents(userIds: string[], payload: Record<string, any>) {
     for (const id of userIds) this.server.to(`agent:${id}`).emit('notification', payload);
+  }
+
+  /** Cuts off a removed agent's open inbox connections in that workspace. */
+  async disconnectAgent(workspaceId: string, userId: string) {
+    const sockets = await this.server.in(`agent:${userId}`).fetchSockets();
+    for (const s of sockets) if (s.data?.workspaceId === workspaceId) s.disconnect(true);
   }
 
   disconnectSessions(sessionIds: string[]) {

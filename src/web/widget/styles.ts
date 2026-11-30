@@ -15,7 +15,7 @@ header { display: flex; align-items: center; justify-content: space-between; pad
 .close { background: none; border: 0; color: #fff; font-size: 22px; line-height: 1; cursor: pointer; }
 .messages { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; background: #f6f8fa; }
 .empty { color: #59636e; margin: auto; text-align: center; }
-.msg { max-width: 80%; padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; word-wrap: break-word; }
+.msg { max-width: 80%; padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; word-wrap: break-word; unicode-bidi: plaintext; }
 .mine { align-self: flex-end; background: #1f6feb; color: #fff; }
 .theirs { align-self: flex-start; background: #fff; border: 1px solid #d1d9e0; }
 .pending { opacity: .6; }

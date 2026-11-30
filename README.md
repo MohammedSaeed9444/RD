@@ -7,7 +7,8 @@ an agent inbox, and tickets linked to conversations. Built from the design docs
 ## Features
 
 - **Widget:** chat from inside the host app, as a guest or as a signed-in customer; online or away status; typing indicator; "Seen" receipts; a 1–5 star rating after a conversation is resolved.
-- **Agent inbox:** conversations with status, assignment and internal notes; saved replies (type `/shortcut` then Tab, with `{{customer.name}}`, `{{customer.email}}` and `{{agent.name}}` filled in); labels with a label filter; typing indicators and read receipts; tickets linked to conversations.
+- **Agent inbox:** three-pane layout (conversation list, thread, contact panel); views for my open, unassigned, all open, waiting, resolved and closed conversations, with counts; sort by latest activity or longest wait; filter by app and label; activity lines in the thread (resolved, reopened, assigned, labelled); delivery and "Seen" ticks; Reply and Private note tabs, Enter to send and Shift+Enter for a new line; contact details agents can edit, plus the customer's language and time zone; previous conversations; right-to-left text for Arabic and other scripts;
+  conversations with status, assignment and internal notes; saved replies (type `/shortcut` then Tab, with `{{customer.name}}`, `{{customer.email}}` and `{{agent.name}}` filled in); labels with a label filter; typing indicators and read receipts; tickets linked to conversations.
 - **Settings:** greeting, away message, business hours in the workspace's time zone, ratings on or off, saved replies, labels, apps and signing keys, team invites, audit log, and a satisfaction report (percent satisfied, average, recent comments).
 - **Automatic away reply:** outside business hours or when no agent is available, the customer gets the away message, at most once every 12 hours per conversation.
 
@@ -54,6 +55,8 @@ Each test file starts its own throwaway PostgreSQL. The suite covers:
 | `src/web/inbox/` | Agent inbox (plain TypeScript, no framework) |
 | `examples/host-app/` | Demo customer website that signs identity tokens |
 | `src/test/` | Integration tests |
+
+The database must use UTF-8 so messages in any language can be stored; migrations refuse to run otherwise. The local database script creates it that way.
 
 ## Configuration
 

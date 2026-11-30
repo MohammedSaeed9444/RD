@@ -237,6 +237,80 @@ describe('satisfaction ratings', () => {
   });
 });
 
+describe('inbox details', () => {
+  test('the thread shows who resolved, reopened, assigned and labelled', async () => {
+    await setAvailable(true);
+    const session = await customer('activity-1');
+    const conv = await startChat(session, 'Hi', 'activity-0001');
+    await req('POST', `/v1/conversations/${conv}/assign`, { token: owner.token, body: { userId: owner.user.id } });
+    await req('POST', `/v1/conversations/${conv}/assign`, { token: owner.token, body: { userId: owner.user.id } }); // no change: not logged twice
+    const label = await req('POST', '/v1/labels', { token: owner.token, body: { name: 'activity-test' } });
+    await req('PUT', `/v1/conversations/${conv}/labels/${label.body.id}`, { token: agentToken });
+    await req('POST', `/v1/conversations/${conv}/status`, { token: owner.token, body: { to: 'resolved' } });
+    await req('POST', `/v1/widget/conversations/${conv}/messages`, { token: session, body: { body: 'one more', clientMessageId: 'activity-0002' } });
+
+    const detail = await req('GET', `/v1/conversations/${conv}`, { token: owner.token });
+    const events = detail.body.events.map((e: any) => [e.kind, e.actorType, e.toStatus ?? e.data.assigneeId ?? e.data.name]);
+    assert.deepEqual(events, [
+      ['status', 'customer', 'open'],
+      ['assigned', 'agent', owner.user.id],
+      ['label_added', 'agent', 'activity-test'],
+      ['status', 'agent', 'resolved'],
+      ['status', 'customer', 'open'],
+    ]);
+    assert.equal(detail.body.app.name, 'Web app');
+  });
+
+  test('view counts, the longest-wait sort, and the app filter', async () => {
+    const before = (await req('GET', '/v1/conversations/counts', { token: owner.token })).body;
+    const waiting = await startChat(await customer('wait-1'), 'First, still waiting', 'wait-0001');
+    await sleep(20);
+    const answered = await startChat(await customer('wait-2'), 'Second', 'wait-0002');
+    await req('POST', `/v1/conversations/${answered}/messages`, { token: owner.token, body: { body: 'Answered' } });
+    const after = (await req('GET', '/v1/conversations/counts', { token: owner.token })).body;
+    assert.equal(after.all, before.all + 2);
+    assert.equal(after.unassigned, before.unassigned + 2);
+
+    const byWait = (await req('GET', '/v1/conversations?status=open&sort=waiting', { token: owner.token })).body;
+    const ids = byWait.map((c: any) => c.id);
+    assert.ok(ids.indexOf(waiting) < ids.indexOf(answered), 'a customer waiting for a reply comes before one already answered');
+    const answeredRow = byWait.find((c: any) => c.id === answered);
+    assert.equal(answeredRow.lastSender, 'agent');
+    assert.equal(answeredRow.appName, 'Web app');
+
+    const secondApp = await createWebApp(req, owner.token);
+    const filtered = await req('GET', `/v1/conversations?app=${secondApp.app.id}`, { token: owner.token });
+    assert.equal(filtered.body.length, 0);
+  });
+
+  test('agents edit contact details; the browser\'s language and time zone are recorded', async () => {
+    const s = await widgetSession(req, widgetKey, {
+      identityToken: identityToken(key, widgetKey, { sub: 'contact-1', name: 'Wael' }),
+      context: { locale: 'ar-IQ', language: 'ar', timeZone: 'Asia/Baghdad' },
+    });
+    const conv = await startChat(s.body.sessionToken, 'مرحبا', 'contact-0001');
+    const detail = await req('GET', `/v1/conversations/${conv}`, { token: agentToken });
+    const cu = detail.body.customer;
+    assert.deepEqual([cu.attributes.locale, cu.attributes.timeZone, cu.attributes.language], ['ar-IQ', 'Asia/Baghdad', 'ar']);
+    assert.equal(detail.body.messages[0].body, 'مرحبا');
+
+    const bad = await req('PATCH', `/v1/customers/${cu.id}`, { token: agentToken, body: { phone: 'call me maybe' } });
+    assert.equal(bad.status, 400);
+    const ok = await req('PATCH', `/v1/customers/${cu.id}`, { token: agentToken, body: { phone: '+964 770 000 0000', email: 'wael@example.com', attributes: { city: 'Baghdad' } } });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.attributes.phone, '+964 770 000 0000');
+    assert.equal(ok.body.attributes.city, 'Baghdad');
+    assert.equal(ok.body.attributes.locale, 'ar-IQ', 'existing properties are kept');
+    assert.equal(ok.body.name, 'Wael', 'fields not sent are unchanged');
+
+    const removed = await req('PATCH', `/v1/customers/${cu.id}`, { token: agentToken, body: { attributes: { city: null } } });
+    assert.equal(removed.body.attributes.city, undefined);
+
+    const other = await signupWorkspace(req, 'Snoop');
+    assert.equal((await req('PATCH', `/v1/customers/${cu.id}`, { token: other.token, body: { name: 'x' } })).status, 404);
+  });
+});
+
 describe('read receipts and typing', () => {
   test('each side learns when the other has read the conversation', async () => {
     const session = await customer('read-1');

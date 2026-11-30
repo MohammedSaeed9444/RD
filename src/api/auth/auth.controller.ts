@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { clientIp, parse, uuid } from '../common/http';
@@ -51,6 +51,21 @@ export class AuthController {
   @UseGuards(AgentGuard)
   members(@Agent() agent: AgentContext) {
     return this.auth.members(agent);
+  }
+
+  @Delete('members/:userId')
+  @UseGuards(AgentGuard)
+  remove(@Agent() agent: AgentContext, @Param('userId') userId: string, @Req() req: Request) {
+    requireRole(agent, 'admin');
+    return this.auth.removeMember(agent, parse(uuid, userId), clientIp(req));
+  }
+
+  @Patch('members/:userId')
+  @UseGuards(AgentGuard)
+  changeRole(@Agent() agent: AgentContext, @Param('userId') userId: string, @Body() body: unknown, @Req() req: Request) {
+    requireRole(agent, 'owner');
+    const { role } = parse(z.object({ role: z.enum(['admin', 'agent']) }), body);
+    return this.auth.changeRole(agent, parse(uuid, userId), role, clientIp(req));
   }
 
   @Get('me')

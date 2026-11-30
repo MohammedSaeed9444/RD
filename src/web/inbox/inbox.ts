@@ -22,7 +22,6 @@ const app = document.getElementById('app')!;
 let auth: { token: string; userId: string; role: string; name?: string } | null = JSON.parse(localStorage.getItem('inbox_auth') ?? 'null');
 let socket: Socket | null = null;
 let view: 'conversations' | 'tickets' | 'settings' = 'conversations';
-let convFilter = 'open';
 let ticketFilter = '';
 let selectedConv: string | null = null;
 let selectedTicket: string | null = null;
@@ -119,6 +118,12 @@ async function boot() {
 }
 
 async function loadLookups() {
+  // The role can change after sign-in; the server is the source of truth.
+  const me = await call<{ role: string }>('GET', '/v1/me');
+  if (auth && me.role !== auth.role) {
+    auth.role = me.role;
+    localStorage.setItem('inbox_auth', JSON.stringify(auth));
+  }
   [members, labels, replies] = await Promise.all([
     call('GET', '/v1/members').catch(() => []),
     call('GET', '/v1/labels').catch(() => []),
@@ -174,24 +179,72 @@ const labelChip = (l: { name: string; color: string }, onRemove?: () => void) =>
 
 const stars = (n: number) => h('span', { class: 'stars', 'aria-label': `Rated ${n} out of 5` }, '★'.repeat(n) + '☆'.repeat(5 - n));
 
-function topbar() {
+// ------------------------------------------------------------------ shell
+
+type InboxView = 'mine' | 'unassigned' | 'open' | 'pending' | 'resolved' | 'closed' | 'everything';
+const VIEWS: Array<[InboxView, string]> = [
+  ['mine', 'My open conversations'], ['unassigned', 'Unassigned'], ['open', 'All open'],
+  ['pending', 'Waiting on customer'], ['resolved', 'Resolved'], ['closed', 'Closed'], ['everything', 'All conversations'],
+];
+let inboxView: InboxView = 'mine';
+let sortBy: 'recent' | 'waiting' = 'recent';
+let appFilter = '';
+let apps: Array<{ id: string; name: string }> = [];
+let counts: { mine: number; unassigned: number; all: number } = { mine: 0, unassigned: 0, all: 0 };
+let composeMode: 'reply' | 'note' = 'reply';
+let editingContact = false;
+let showFilters = false;
+
+const PALETTE = ['#8250df', '#1f883d', '#bf8700', '#cf222e', '#0969da', '#bc4c00', '#1b7c83'];
+function avatar(name: string | null | undefined, size: 'sm' | 'md' | 'lg' = 'md') {
+  const n = (name ?? '?').trim() || '?';
+  let hash = 0;
+  for (const ch of n) hash = (hash * 31 + ch.codePointAt(0)!) >>> 0;
+  const initial = [...n][0].toUpperCase();
+  return h('span', { class: `avatar ${size}`, style: `--c:${PALETTE[hash % PALETTE.length]}`, 'aria-hidden': 'true' }, initial);
+}
+
+const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+function ago(iso?: string | null) {
+  if (!iso) return '';
+  const s = (new Date(iso).getTime() - Date.now()) / 1000;
+  if (Math.abs(s) < 45) return 'now';
+  const steps: Array<[Intl.RelativeTimeFormatUnit, number]> = [['minute', 60], ['hour', 3600], ['day', 86400], ['week', 604800]];
+  let unit: Intl.RelativeTimeFormatUnit = 'minute';
+  let div = 60;
+  for (const [u, d] of steps) if (Math.abs(s) >= d) { unit = u; div = d; }
+  return rtf.format(Math.round(s / div), unit);
+}
+const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const customerName = (c: { name?: string | null; kind?: string }) => c.name ?? (c.kind === 'guest' ? 'Visitor' : 'Customer');
+
+function sidebar() {
   const me = members.find((m) => m.id === auth!.userId);
-  const tab = (id: typeof view, label: string) =>
-    h('button', { 'aria-current': view === id ? 'page' : undefined, onclick: () => { view = id; render(); } }, label);
+  const nav = (id: typeof view, label: string, icon: string) =>
+    h('button', { class: 'nav', title: label, 'aria-label': label, 'aria-current': view === id ? 'page' : undefined, onclick: () => { view = id; render(); } }, icon);
+  return h('nav', { class: 'sidebar', 'aria-label': 'Main' },
+    h('div', { class: 'logo', 'aria-hidden': 'true' }, '💬'),
+    nav('conversations', 'Inbox', '📥'),
+    nav('tickets', 'Tickets', '🎫'),
+    auth!.role !== 'agent' ? nav('settings', 'Settings', '⚙️') : null,
+    h('div', { class: 'grow' }),
+    h('button', { class: 'nav', title: `${me?.name ?? ''}: sign out`, 'aria-label': 'Sign out', onclick: signOut }, avatar(me?.name, 'sm')));
+}
+
+function header(title: string) {
+  const me = members.find((m) => m.id === auth!.userId);
   const available = h('input', {
     type: 'checkbox', checked: !!me?.is_available,
     onchange: async (e: Event) => {
       await call('POST', '/v1/me/availability', { available: (e.target as HTMLInputElement).checked });
       members = await call('GET', '/v1/members');
+      render();
     },
   });
-  return h('div', { class: 'topbar' },
-    h('strong', {}, 'Support'),
-    h('nav', {}, tab('conversations', 'Conversations'), tab('tickets', 'Tickets'),
-      auth!.role !== 'agent' ? tab('settings', 'Settings') : null),
-    h('label', { class: 'row' }, available, 'Available'),
-    h('span', {}, me?.name ?? ''),
-    h('button', { onclick: signOut }, 'Sign out'));
+  return h('header', { class: 'appbar' },
+    h('h1', {}, title),
+    h('label', { class: `presence ${me?.is_available ? 'on' : ''}` }, available, me?.is_available ? 'Available' : 'Away'),
+    h('span', { class: 'who-am-i' }, me?.name ?? ''));
 }
 
 async function render() {
@@ -200,12 +253,17 @@ async function render() {
   // Remember focus and caret in the reply box across the redraw.
   const active = document.activeElement as HTMLTextAreaElement | null;
   const caret = active?.id === 'reply' ? active.selectionStart : null;
+  const scroller = document.querySelector('.thread');
+  const atBottom = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
   try {
     main = view === 'conversations' ? await conversationsView() : view === 'tickets' ? await ticketsView() : await settingsView();
   } catch (e) {
     main = h('p', { class: 'error' }, (e as Error).message);
   }
-  app.replaceChildren(topbar(), main);
+  const title = view === 'conversations' ? 'Team Inbox' : view === 'tickets' ? 'Tickets' : 'Settings';
+  app.replaceChildren(sidebar(), h('div', { class: 'main' }, header(title), main));
+  const thread = document.querySelector('.thread');
+  if (thread && atBottom) thread.scrollTop = thread.scrollHeight;
   if (caret !== null) {
     const box = document.getElementById('reply') as HTMLTextAreaElement | null;
     if (box) {
@@ -215,37 +273,104 @@ async function render() {
   }
 }
 
-// ------------------------------------------------------------------ conversations
+// ------------------------------------------------------------------ conversation list
+
+function viewParams(): URLSearchParams {
+  const p = new URLSearchParams();
+  const status = { mine: 'open', unassigned: 'open', open: 'open', pending: 'pending', resolved: 'resolved', closed: 'closed', everything: '' }[inboxView];
+  if (status) p.set('status', status);
+  if (inboxView === 'mine') p.set('assignee', 'me');
+  if (inboxView === 'unassigned') p.set('assignee', 'unassigned');
+  if (labelFilter) p.set('label', labelFilter);
+  if (appFilter) p.set('app', appFilter);
+  p.set('sort', sortBy);
+  return p;
+}
 
 async function conversationsView() {
-  const params = new URLSearchParams();
-  if (convFilter) params.set('status', convFilter);
-  if (labelFilter) params.set('label', labelFilter);
-  const list = await call<any[]>('GET', `/v1/conversations?${params}`);
-  const filter = h('select', { 'aria-label': 'Status', onchange: (e: Event) => { convFilter = (e.target as HTMLSelectElement).value; render(); } },
-    ...['open', 'pending', 'resolved', 'closed', ''].map((s) => h('option', { value: s, selected: s === convFilter }, s || 'all')));
-  const byLabel = h('select', { 'aria-label': 'Label', onchange: (e: Event) => { labelFilter = (e.target as HTMLSelectElement).value; render(); } },
-    h('option', { value: '' }, 'any label'), ...labels.map((l) => h('option', { value: l.id, selected: l.id === labelFilter }, l.name)));
-  const items = list.map((c) => h('button', {
-    class: 'item', 'aria-current': c.id === selectedConv ? 'true' : undefined,
-    onclick: () => { selectedConv = c.id; render(); },
-  },
-  h('div', { class: 'row' }, h('strong', {}, c.customer.name ?? (c.customer.kind === 'guest' ? 'Guest' : 'Customer')), badge(c.status),
-    c.openTickets ? h('span', { class: 'badge' }, `${c.openTickets} ticket${c.openTickets > 1 ? 's' : ''}`) : null,
-    c.rating ? stars(c.rating) : null),
-  h('div', { class: 'preview' }, c.lastMessage ?? ''),
-  c.labels.length ? h('div', { class: 'row' }, ...c.labels.map((l: any) => labelChip(l))) : null,
-  h('div', { class: 'meta' }, `${memberName(c.assigneeId)} · ${when(c.lastMessageAt)}`)));
+  const [list, c, appList] = await Promise.all([
+    call<any[]>('GET', `/v1/conversations?${viewParams()}`),
+    call('GET', '/v1/conversations/counts'),
+    apps.length ? Promise.resolve(apps) : call<any[]>('GET', '/v1/apps').catch(() => []),
+  ]);
+  counts = c;
+  apps = appList;
+  const countFor: Partial<Record<InboxView, number>> = { mine: counts.mine, unassigned: counts.unassigned, open: counts.all };
 
-  const detail = selectedConv ? await conversationDetail(selectedConv) : h('div', { class: 'empty' }, 'Select a conversation');
+  const viewPicker = h('select', {
+    class: 'view-picker', 'aria-label': 'Inbox view',
+    onchange: (e: Event) => { inboxView = (e.target as HTMLSelectElement).value as InboxView; render(); },
+  }, ...VIEWS.map(([id, label]) => h('option', { value: id, selected: id === inboxView }, countFor[id] !== undefined ? `${label} (${countFor[id]})` : label)));
+
+  const filtersActive = !!(labelFilter || appFilter);
+  const filterPanel = showFilters ? h('div', { class: 'filter-panel' },
+    h('label', { class: 'stack' }, 'App',
+      h('select', { onchange: (e: Event) => { appFilter = (e.target as HTMLSelectElement).value; render(); } },
+        h('option', { value: '' }, 'Any app'), ...apps.map((a) => h('option', { value: a.id, selected: a.id === appFilter }, a.name)))),
+    h('label', { class: 'stack' }, 'Label',
+      h('select', { onchange: (e: Event) => { labelFilter = (e.target as HTMLSelectElement).value; render(); } },
+        h('option', { value: '' }, 'Any label'), ...labels.map((l) => h('option', { value: l.id, selected: l.id === labelFilter }, l.name)))),
+    filtersActive ? h('button', { onclick: () => { labelFilter = ''; appFilter = ''; render(); } }, 'Clear filters') : null) : null;
+
+  const items = list.map((cv) => h('button', {
+    class: `item conv-item${cv.id === selectedConv ? ' selected' : ''}`, 'aria-current': cv.id === selectedConv ? 'true' : undefined,
+    onclick: () => { selectedConv = cv.id; editingContact = false; render(); },
+  },
+  avatar(customerName(cv.customer)),
+  h('div', { class: 'item-body' },
+    h('div', { class: 'row between' },
+      h('strong', { class: 'name', dir: 'auto' }, customerName(cv.customer)),
+      h('span', { class: 'time' }, ago(cv.lastAt ?? cv.lastMessageAt))),
+    h('div', { class: 'preview', dir: 'auto' }, cv.lastMessage ?? ''),
+    h('div', { class: 'row between' },
+      h('div', { class: 'row tags' },
+        h('span', { class: 'app-tag' }, cv.appName),
+        cv.customer.kind === 'guest' ? h('span', { class: 'tag' }, 'Visitor') : null,
+        inboxView === 'everything' || inboxView === 'pending' || inboxView === 'resolved' || inboxView === 'closed' ? badge(cv.status) : null,
+        ...cv.labels.map((l: any) => labelChip(l)),
+        cv.rating ? stars(cv.rating) : null),
+      h('div', { class: 'row' },
+        cv.lastSender === 'agent' ? h('span', { class: 'replied', title: 'Last reply was from your team', 'aria-label': 'Replied' }, '↩') : null,
+        cv.assigneeId ? h('span', { title: `Assigned to ${memberName(cv.assigneeId)}` }, avatar(memberName(cv.assigneeId), 'sm')) : null)))));
+
+  const detail = selectedConv ? await conversationDetail(selectedConv) : h('div', { class: 'empty detail-empty' }, 'Select a conversation');
   return h('div', { class: 'layout' },
-    h('div', { class: 'list' }, h('div', { class: 'filters' }, filter, labels.length ? byLabel : null),
-      ...(items.length ? items : [h('p', { class: 'empty' }, 'Nothing here')])),
+    h('section', { class: 'list', 'aria-label': 'Conversations' },
+      h('div', { class: 'list-head' },
+        viewPicker,
+        h('button', { class: `icon${filtersActive ? ' active' : ''}`, title: 'Filters', 'aria-label': 'Filters', 'aria-expanded': String(showFilters), onclick: () => { showFilters = !showFilters; render(); } }, '⚲'),
+        h('button', {
+          class: 'icon', title: sortBy === 'recent' ? 'Sorted by latest activity' : 'Sorted by longest wait',
+          'aria-label': 'Change sort order', onclick: () => { sortBy = sortBy === 'recent' ? 'waiting' : 'recent'; render(); },
+        }, '⇅')),
+      filterPanel,
+      h('div', { class: 'sort-note' }, sortBy === 'recent' ? 'Latest activity' : 'Longest wait time'),
+      ...(items.length ? items : [h('p', { class: 'empty' }, 'No conversations here')])),
     detail);
+}
+
+// ------------------------------------------------------------------ conversation
+
+const STATUS_WORDS: Record<string, string> = { open: 'reopened', pending: 'set to waiting on customer', resolved: 'resolved', closed: 'closed' };
+
+function activityText(e: any, customer: string): string {
+  const who = e.actorType === 'agent' ? memberName(e.actorUserId) : e.actorType === 'customer' ? customer : 'the system';
+  if (e.kind === 'assigned') {
+    return e.data.assigneeId ? `Assigned to ${memberName(e.data.assigneeId)} by ${who}` : `Unassigned by ${who}`;
+  }
+  if (e.kind === 'label_added') return `${who} added the label "${e.data.name}"`;
+  if (e.kind === 'label_removed') return `${who} removed the label "${e.data.name}"`;
+  if (!e.fromStatus) return '';
+  if (e.toStatus === 'open' && e.actorType === 'customer') return 'Conversation was reopened by an incoming message';
+  if (e.actorType === 'timer') {
+    return e.toStatus === 'resolved' ? 'Resolved automatically: no reply from the customer' : 'Closed automatically after the reopen window';
+  }
+  return `${STATUS_WORDS[e.toStatus] ? `${e.toStatus === 'resolved' ? 'Resolved' : `Conversation ${STATUS_WORDS[e.toStatus]}`}` : e.toStatus} by ${who}`;
 }
 
 async function conversationDetail(id: string) {
   const c = await call('GET', `/v1/conversations/${id}`);
+  const custName = customerName(c.customer);
   const setStatus = async (to: string) => {
     try {
       const res = await call('POST', `/v1/conversations/${id}/status`, { to });
@@ -255,117 +380,222 @@ async function conversationDetail(id: string) {
     } catch (e) { alert((e as Error).message); }
     render();
   };
-  const actions = [
-    c.assigneeId !== auth!.userId ? h('button', { onclick: () => call('POST', `/v1/conversations/${id}/assign`, { userId: auth!.userId }).then(render) }, 'Assign to me') : null,
-    c.status === 'open' ? h('button', { onclick: () => setStatus('pending') }, 'Waiting on customer') : null,
-    c.status === 'open' || c.status === 'pending' ? h('button', { class: 'primary', onclick: () => setStatus('resolved') }, 'Resolve') : null,
-    c.status === 'pending' || c.status === 'resolved' ? h('button', { onclick: () => setStatus('open') }, 'Reopen') : null,
-  ];
 
-  // The customer's read receipt goes under the last agent reply they have seen.
+  // Primary action plus a menu of the other allowed moves.
+  const primary = c.status === 'open' || c.status === 'pending'
+    ? h('button', { class: 'primary', onclick: () => setStatus('resolved') }, '✓ Resolve')
+    : c.status === 'resolved' ? h('button', { class: 'primary', onclick: () => setStatus('open') }, 'Reopen') : null;
+  const more = c.status === 'open'
+    ? h('select', { class: 'split', 'aria-label': 'More status options', onchange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; if (v) setStatus(v); } },
+      h('option', { value: '' }, '▾'), h('option', { value: 'pending' }, 'Waiting on customer'))
+    : c.status === 'pending'
+      ? h('select', { class: 'split', 'aria-label': 'More status options', onchange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; if (v) setStatus(v); } },
+        h('option', { value: '' }, '▾'), h('option', { value: 'open' }, 'Back to open'))
+      : null;
+
+  const assign = h('select', {
+    class: 'assign', 'aria-label': 'Assignee',
+    onchange: (e: Event) => call('POST', `/v1/conversations/${id}/assign`, { userId: (e.target as HTMLSelectElement).value || null }).then(render),
+  }, h('option', { value: '' }, 'Unassigned'), ...members.map((m) => h('option', { value: m.id, selected: m.id === c.assigneeId }, m.name)));
+
+  // Messages and activity, in time order.
+  type Entry = { at: string; el: HTMLElement[] };
+  const entries: Entry[] = [];
   const lastAgent = [...c.messages].reverse().find((m: any) => m.senderType === 'agent' && !m.isInternal);
-  const thread = h('div', { class: 'thread', role: 'log' }, ...c.messages.flatMap((m: any) => {
-    const kind = m.senderType === 'system' ? 'system' : m.isInternal ? 'internal' : m.senderType === 'agent' ? 'agent' : 'customer';
-    const who = kind === 'system' ? (m.isInternal ? '' : 'Automatic reply') : kind === 'customer' ? (c.customer.name ?? 'Customer') : `${memberName(m.senderUserId)}${m.isInternal ? ' · internal note' : ''}`;
-    const out: HTMLElement[] = [h('div', { class: `msg ${kind}` }, who ? h('span', { class: 'who' }, who) : null, m.body)];
-    if (m === lastAgent && c.customerLastRead && c.customerLastRead >= m.createdAt) out.push(h('div', { class: 'seen' }, 'Seen'));
-    return out;
-  }));
+  for (const m of c.messages) {
+    let el: HTMLElement[];
+    if (m.senderType === 'system') {
+      el = [h('div', { class: m.isInternal ? 'activity' : 'msg system', dir: 'auto' },
+        m.isInternal ? '' : h('span', { class: 'who' }, 'Automatic reply'), m.body)];
+    } else {
+      const mine = m.senderType === 'agent';
+      const name = mine ? memberName(m.senderUserId) : custName;
+      const seen = mine && !m.isInternal && c.customerLastRead && c.customerLastRead >= m.createdAt;
+      el = [h('div', { class: `bubble-row ${mine ? 'out' : 'in'}` },
+        mine ? null : avatar(name),
+        h('div', { class: 'bubble-col' },
+          h('div', { class: 'bubble-name' }, m.isInternal ? `${name} · private note` : name),
+          h('div', { class: `msg ${mine ? (m.isInternal ? 'internal' : 'agent') : 'customer'}`, dir: 'auto' }, m.body),
+          h('div', { class: 'bubble-meta' }, clock(m.createdAt),
+            mine && !m.isInternal ? h('span', { class: `ticks${seen ? ' seen' : ''}`, title: seen ? 'Seen' : 'Sent', 'aria-label': seen ? 'Seen' : 'Sent' }, seen ? '✓✓' : '✓') : null,
+            m === lastAgent && seen ? h('span', { class: 'seen-word' }, 'Seen') : null)),
+        mine ? avatar(name) : null)];
+    }
+    entries.push({ at: m.createdAt, el });
+  }
+  for (const e of c.events) {
+    const text = activityText(e, custName);
+    if (text) entries.push({ at: e.createdAt, el: [h('div', { class: 'activity' }, text)] });
+  }
+  entries.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const thread = h('div', { class: 'thread', role: 'log', 'aria-label': 'Messages' }, ...entries.flatMap((e) => e.el));
   queueMicrotask(() => { thread.scrollTop = thread.scrollHeight; });
 
+  // ---------------- composer: Reply / Private note tabs, Enter sends, Shift+Enter new line, "/" saved replies
   const closed = c.status === 'closed';
   const text = h('textarea', {
-    id: 'reply', value: drafts.get(id) ?? '', disabled: closed, 'aria-label': 'Reply',
-    placeholder: closed ? 'This conversation is closed' : 'Reply to the customer. Type / and a shortcut, then Tab, for a saved reply.',
+    id: 'reply', value: drafts.get(id) ?? '', disabled: closed, dir: 'auto', 'aria-label': composeMode === 'note' ? 'Private note' : 'Reply',
+    placeholder: closed ? 'This conversation is closed. A new message from the customer starts a new one.'
+      : composeMode === 'note' ? 'Private note: only your team sees this'
+        : 'Shift + Enter for a new line. Start with / to pick a saved reply.',
   }) as HTMLTextAreaElement;
-  const internal = h('input', { type: 'checkbox' }) as HTMLInputElement;
-  const hint = h('div', { class: 'meta' });
+  const picker = h('div', { class: 'reply-picker', hidden: true, role: 'listbox', 'aria-label': 'Saved replies' });
+  let matches: typeof replies = [];
+  let pickIndex = 0;
 
-  // Typing indicator to the customer (never for internal notes), throttled.
+  const insertReply = (r: (typeof replies)[number]) => {
+    text.value = fillReply(r.body, c.customer);
+    drafts.set(id, text.value);
+    picker.hidden = true;
+    text.focus();
+  };
+  const showPicker = () => {
+    const m = /^\/([a-z0-9_-]*)$/.exec(text.value);
+    matches = m ? replies.filter((r) => r.shortcut.startsWith(m[1]) || r.title.toLowerCase().includes(m[1])).slice(0, 8) : [];
+    pickIndex = Math.min(pickIndex, Math.max(matches.length - 1, 0));
+    picker.hidden = !matches.length;
+    picker.replaceChildren(...matches.map((r, i) => h('button', {
+      type: 'button', role: 'option', class: `pick${i === pickIndex ? ' on' : ''}`, 'aria-selected': String(i === pickIndex),
+      onmousedown: (e: Event) => { e.preventDefault(); insertReply(r); },
+    }, h('code', {}, `/${r.shortcut}`), ` ${r.title}`, h('div', { class: 'pick-body', dir: 'auto' }, r.body))));
+  };
+
   let lastSent = 0;
   let idle: number | undefined;
   const stopTyping = () => { if (lastSent) socket?.emit('typing', { conversationId: id, typing: false }); lastSent = 0; };
+  const send = async () => {
+    if (!text.value.trim() || closed) return;
+    stopTyping();
+    try {
+      await call('POST', `/v1/conversations/${id}/messages`, { body: text.value, isInternal: composeMode === 'note', clientMessageId: crypto.randomUUID() });
+      drafts.delete(id);
+    } catch (err) { alert((err as Error).message); }
+    render();
+  };
   text.addEventListener('input', () => {
     drafts.set(id, text.value);
-    const m = /^\/([a-z0-9_-]*)$/.exec(text.value);
-    const matches = m ? replies.filter((r) => r.shortcut.startsWith(m[1])) : [];
-    hint.textContent = matches.length ? `Tab to insert: ${matches.slice(0, 5).map((r) => `/${r.shortcut} (${r.title})`).join(', ')}` : '';
-    if (internal.checked || !text.value) return stopTyping();
+    pickIndex = 0;
+    showPicker();
+    // Typing indicator for the customer: never while writing a private note.
+    if (composeMode === 'note' || !text.value) return stopTyping();
     if (Date.now() - lastSent > 2000) { socket?.emit('typing', { conversationId: id, typing: true }); lastSent = Date.now(); }
     window.clearTimeout(idle);
     idle = window.setTimeout(stopTyping, 3000);
   });
   text.addEventListener('keydown', (e) => {
-    const m = /^\/([a-z0-9_-]*)$/.exec(text.value);
-    if (e.key === 'Tab' && m) {
-      const pick = replies.find((r) => r.shortcut === m[1]) ?? replies.find((r) => r.shortcut.startsWith(m[1]));
-      if (pick) {
+    if (!picker.hidden && matches.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        text.value = fillReply(pick.body, c.customer);
-        drafts.set(id, text.value);
-        hint.textContent = '';
+        pickIndex = (pickIndex + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length;
+        showPicker();
+        return;
       }
+      if (e.key === 'Tab' || e.key === 'Enter') {
+        e.preventDefault();
+        insertReply(matches[pickIndex]);
+        return;
+      }
+      if (e.key === 'Escape') { picker.hidden = true; return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void send();
     }
   });
 
-  const pickReply = replies.length ? h('select', {
-    'aria-label': 'Insert a saved reply',
-    onchange: (e: Event) => {
-      const r = replies.find((x) => x.id === (e.target as HTMLSelectElement).value);
-      if (r) {
-        text.value = text.value ? `${text.value}\n${fillReply(r.body, c.customer)}` : fillReply(r.body, c.customer);
-        drafts.set(id, text.value);
-        text.focus();
-      }
-      (e.target as HTMLSelectElement).value = '';
-    },
-  }, h('option', { value: '' }, 'Saved replies…'), ...replies.map((r) => h('option', { value: r.id }, `/${r.shortcut} · ${r.title}`))) : null;
-
   typingEl = h('div', { class: 'typing', 'aria-live': 'polite' });
   queueMicrotask(showTyping);
+  const tab = (mode: typeof composeMode, label: string) => h('button', {
+    type: 'button', role: 'tab', class: `tab${composeMode === mode ? ' on' : ''}`, 'aria-selected': String(composeMode === mode),
+    onclick: () => { composeMode = mode; render(); },
+  }, label);
 
   const composer = h('form', {
-    class: 'composer',
-    onsubmit: async (e: Event) => {
-      e.preventDefault();
-      if (!text.value.trim()) return;
-      stopTyping();
-      try {
-        await call('POST', `/v1/conversations/${id}/messages`, { body: text.value, isInternal: internal.checked, clientMessageId: crypto.randomUUID() });
-        drafts.delete(id);
-      } catch (err) { alert((err as Error).message); }
-      render();
-    },
-  }, typingEl, text, hint, h('div', { class: 'row' }, h('label', { class: 'row' }, internal, 'Internal note (customer cannot see it)'),
-    pickReply, h('button', { class: 'primary', type: 'submit', disabled: closed }, 'Send')));
+    class: `composer${composeMode === 'note' ? ' note' : ''}`,
+    onsubmit: (e: Event) => { e.preventDefault(); void send(); },
+  },
+  h('div', { class: 'tabs', role: 'tablist' }, tab('reply', 'Reply'), tab('note', 'Private note')),
+  typingEl, picker, text,
+  h('div', { class: 'row between' },
+    h('div', { class: 'row' },
+      replies.length ? h('button', { type: 'button', class: 'icon', title: 'Saved replies', 'aria-label': 'Saved replies', onclick: () => { text.value = '/'; text.focus(); showPicker(); } }, '⚡') : null),
+    h('button', { class: 'primary', type: 'submit', disabled: closed }, composeMode === 'note' ? 'Add note' : 'Send')));
 
-  const unused = labels.filter((l) => !c.labels.some((x: any) => x.id === l.id));
-  const toggleLabel = (labelId: string, on: boolean) =>
-    call(on ? 'PUT' : 'DELETE', `/v1/conversations/${id}/labels/${labelId}`).then(render).catch((err) => alert(err.message));
-  const labelBox = h('div', {}, h('h3', {}, 'Labels'),
-    h('div', { class: 'row' }, ...c.labels.map((l: any) => labelChip(l, () => toggleLabel(l.id, false)))),
-    unused.length ? h('select', {
-      'aria-label': 'Add a label',
-      onchange: (e: Event) => toggleLabel((e.target as HTMLSelectElement).value, true),
-    }, h('option', { value: '' }, 'Add label…'), ...unused.map((l) => h('option', { value: l.id }, l.name))) : null,
-    !labels.length ? h('div', { class: 'meta' }, 'Admins can create labels in Settings.') : null);
-
-  const customer = c.customer;
-  const side = h('aside', { class: 'side' },
-    h('div', {}, h('h3', {}, 'Customer'),
-      h('div', {}, customer.name ?? (customer.kind === 'guest' ? 'Guest visitor' : 'No name')),
-      customer.email ? h('div', {}, customer.email) : null,
-      h('div', { class: 'meta' }, customer.kind === 'identified' ? `Signed in · ID ${customer.external_id}` : 'Not signed in')),
-    c.csat ? h('div', {}, h('h3', {}, 'Rating'), stars(c.csat.rating), c.csat.comment ? h('p', {}, c.csat.comment) : null) : null,
-    labelBox,
-    h('div', {}, h('h3', {}, 'Tickets'),
-      ...c.tickets.map((t: any) => ticketRow(t)),
-      newTicketForm(id)));
-
-  return h('section', { class: 'detail' },
-    h('header', {}, h('strong', { class: 'grow' }, customer.name ?? 'Conversation'), badge(c.status), ...actions),
-    h('div', { class: 'body' }, h('div', { class: 'detail' }, thread, composer), side));
+  return h('section', { class: 'conversation', 'aria-label': 'Conversation' },
+    h('div', { class: 'conv-main' },
+      h('div', { class: 'conv-head' },
+        h('div', { class: 'grow' },
+          h('div', { class: 'conv-title' }, `Web chat · ${c.app?.name ?? ''}`),
+          h('div', { class: 'row crumbs' }, badge(c.status), h('span', {}, 'Assigned to'), assign)),
+        h('div', { class: 'split-btn' }, primary, more)),
+      thread, composer),
+    contactPanel(c, id));
 }
+
+// ------------------------------------------------------------------ contact panel
+
+const PROPERTY_LABELS: Record<string, string> = { locale: 'Locale', timeZone: 'Time zone', language: 'Language', phone: 'Phone' };
+
+function contactPanel(c: any, id: string) {
+  const cu = c.customer;
+  const attrs: Record<string, unknown> = cu.attributes ?? {};
+  const phone = typeof attrs.phone === 'string' ? attrs.phone : null;
+
+  const info = editingContact
+    ? h('form', {
+      class: 'stack',
+      onsubmit: async (e: Event) => {
+        e.preventDefault();
+        const d = Object.fromEntries(new FormData(e.target as HTMLFormElement)) as Record<string, string>;
+        try {
+          await call('PATCH', `/v1/customers/${cu.id}`, { name: d.name || null, email: d.email || null, phone: d.phone || null });
+          editingContact = false;
+        } catch (err) { alert((err as Error).message); }
+        render();
+      },
+    },
+    h('label', { class: 'stack' }, 'Name', h('input', { name: 'name', value: cu.name ?? '', dir: 'auto' })),
+    h('label', { class: 'stack' }, 'Email', h('input', { name: 'email', type: 'email', value: cu.email ?? '' })),
+    h('label', { class: 'stack' }, 'Phone', h('input', { name: 'phone', type: 'tel', value: phone ?? '' })),
+    h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit' }, 'Save'),
+      h('button', { type: 'button', onclick: () => { editingContact = false; render(); } }, 'Cancel')))
+    : h('div', { class: 'contact' },
+      avatar(customerName(cu), 'lg'),
+      h('div', { class: 'grow' },
+        h('div', { class: 'row between' }, h('strong', { dir: 'auto' }, customerName(cu)),
+          h('button', { class: 'link', onclick: () => { editingContact = true; render(); } }, 'Edit')),
+        h('div', { class: 'meta' }, cu.kind === 'identified' ? `Signed in · ${cu.external_id}` : 'Visitor (not signed in)'),
+        h('div', { class: 'contact-line' }, '✉ ', cu.email ?? h('span', { class: 'meta' }, 'Not available')),
+        h('div', { class: 'contact-line' }, '☎ ', phone ?? h('span', { class: 'meta' }, 'Not available'))));
+
+  const props = Object.entries(attrs).filter(([k, v]) => k !== 'phone' && v !== null && typeof v !== 'object');
+  const panel = (title: string, ...children: Child[]) => h('section', { class: 'panel' }, h('h3', {}, title), ...children);
+
+  return h('aside', { class: 'side', 'aria-label': 'Contact and conversation details' },
+    panel('Contact info', info),
+    props.length ? panel('Contact properties', h('dl', { class: 'props' },
+      ...props.flatMap(([k, v]) => [h('dt', {}, PROPERTY_LABELS[k] ?? k), h('dd', { dir: 'auto' }, String(v))]))) : null,
+    panel('Labels',
+      h('div', { class: 'row' }, ...c.labels.map((l: any) => labelChip(l, () => toggleLabel(id, l.id, false)))),
+      labels.filter((l) => !c.labels.some((x: any) => x.id === l.id)).length ? h('select', {
+        'aria-label': 'Add a label', onchange: (e: Event) => toggleLabel(id, (e.target as HTMLSelectElement).value, true),
+      }, h('option', { value: '' }, '+ Add label'),
+      ...labels.filter((l) => !c.labels.some((x: any) => x.id === l.id)).map((l) => h('option', { value: l.id }, l.name))) : null,
+      !labels.length ? h('div', { class: 'meta' }, 'Admins can create labels in Settings.') : null),
+    c.csat ? panel('Rating', stars(c.csat.rating), c.csat.comment ? h('p', { dir: 'auto' }, c.csat.comment) : null) : null,
+    panel('Tickets', ...c.tickets.map((t: any) => ticketRow(t)), newTicketForm(id)),
+    c.previousConversations.length ? panel('Previous conversations',
+      ...c.previousConversations.map((p: any) => h('button', {
+        class: 'prev', onclick: () => { selectedConv = p.id; inboxView = 'everything'; render(); },
+      }, h('div', { class: 'row between' }, badge(p.status), h('span', { class: 'meta' }, ago(p.createdAt))),
+      h('div', { class: 'preview', dir: 'auto' }, p.firstMessage ?? '')))) : null);
+}
+
+function toggleLabel(conversationId: string, labelId: string, on: boolean) {
+  if (!labelId) return;
+  call(on ? 'PUT' : 'DELETE', `/v1/conversations/${conversationId}/labels/${labelId}`).then(render).catch((err) => alert(err.message));
+}
+
 
 const ticketTargets: Record<string, string[]> = {
   open: ['in_progress', 'resolved'], in_progress: ['pending', 'resolved'], pending: ['in_progress'], resolved: ['open'], closed: [],
@@ -438,7 +668,7 @@ async function ticketsView() {
           'aria-label': 'Assignee',
           onchange: (e: Event) => call('PATCH', `/v1/tickets/${t.id}`, { assigneeId: (e.target as HTMLSelectElement).value || null }).then(render),
         }, h('option', { value: '' }, 'Unassigned'), ...members.map((m) => h('option', { value: m.id, selected: m.id === t.assigneeId }, m.name))),
-        t.conversationId ? h('button', { onclick: () => { view = 'conversations'; selectedConv = t.conversationId; convFilter = ''; render(); } }, 'Open conversation') : null),
+        t.conversationId ? h('button', { onclick: () => { view = 'conversations'; selectedConv = t.conversationId; inboxView = 'everything'; render(); } }, 'Open conversation') : null),
       t.description ? h('p', {}, t.description) : null,
       h('h3', {}, 'History'),
       h('table', {}, ...t.events.map((ev: any) => h('tr', {}, h('td', {}, when(ev.created_at)), h('td', {}, ev.kind.replace('_', ' ')),
@@ -532,8 +762,36 @@ async function settingsView() {
   h('select', { name: 'role', 'aria-label': 'Role' }, h('option', { value: 'agent' }, 'Agent'), h('option', { value: 'admin' }, 'Admin')),
   h('button', { type: 'submit' }, 'Send invitation'), inviteResult);
 
+  // Owners change roles; you can remove anyone below your own role, never the owner or yourself.
+  const rank: Record<string, number> = { agent: 1, admin: 2, owner: 3 };
+  const myRank = rank[auth!.role];
   const team = h('div', { class: 'card' }, h('h3', {}, 'Team'),
-    h('table', {}, ...members.map((m) => h('tr', {}, h('td', {}, m.name), h('td', {}, m.email), h('td', {}, m.role), h('td', {}, m.is_available ? 'available' : '')))));
+    h('table', {}, ...members.map((m) => h('tr', {},
+      h('td', {}, m.name), h('td', {}, m.email),
+      h('td', {}, auth!.role === 'owner' && m.role !== 'owner'
+        ? h('select', {
+          'aria-label': `Role of ${m.name}`,
+          onchange: async (e: Event) => {
+            await call('PATCH', `/v1/members/${m.id}`, { role: (e.target as HTMLSelectElement).value }).catch((err) => alert(err.message));
+            await loadLookups();
+            render();
+          },
+        }, ...['admin', 'agent'].map((r) => h('option', { value: r, selected: r === m.role }, r)))
+        : m.role),
+      h('td', {}, m.is_available ? 'available' : ''),
+      h('td', {}, m.id !== auth!.userId && m.role !== 'owner' && rank[m.role] < myRank
+        ? h('button', {
+          onclick: async () => {
+            if (!confirm(`Remove ${m.name} from this workspace? They lose access immediately and their open conversations become unassigned.`)) return;
+            try {
+              const res = await call('DELETE', `/v1/members/${m.id}`);
+              if (res.conversationsUnassigned) alert(`${res.conversationsUnassigned} conversation(s) are now unassigned.`);
+            } catch (err) { alert((err as Error).message); }
+            await loadLookups();
+            render();
+          },
+        }, 'Remove')
+        : null)))));
 
   const audit = await call<any[]>('GET', '/v1/audit-logs').catch(() => []);
   const auditCard = h('details', { class: 'card' }, h('summary', {}, 'Audit log'),

@@ -6,7 +6,10 @@ import { hashPassword, randomToken, sha256, uuidv7, verifyPassword } from '../co
 import { fail } from '../common/http';
 import { MailerService } from '../common/mailer.service';
 import { Db, Tx } from '../db/db.service';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { AgentContext, Role, signAgentToken } from './agent-token';
+
+const rank: Record<Role, number> = { agent: 1, admin: 2, owner: 3 };
 
 const VERIFY_ISSUER = 'support-platform/verify-email';
 
@@ -17,7 +20,7 @@ function slugify(name: string) {
 
 @Injectable()
 export class AuthService {
-  constructor(private db: Db, private audit: AuditService, private mailer: MailerService) {}
+  constructor(private db: Db, private audit: AuditService, private mailer: MailerService, private realtime: RealtimeGateway) {}
 
   async signup(input: { email: string; name: string; password: string; workspaceName: string }, ip: string | null) {
     const userId = uuidv7();
@@ -130,6 +133,49 @@ export class AuthService {
       `select u.id, u.name, u.email, m.role, m.is_available
        from workspace_members m join users u on u.id = m.user_id
        where m.deleted_at is null order by m.created_at`)).rows);
+  }
+
+  /**
+   * Removes a member. You can only remove someone below your own role (an
+   * owner removes admins and agents; an admin removes agents), never the
+   * owner. Their open conversations become unassigned, and their open inbox
+   * connections are cut at once.
+   */
+  async removeMember(agent: AgentContext, userId: string, ip: string | null) {
+    return this.db.tenant(agent.workspaceId, async (tx, after) => {
+      const target = (await tx.query(
+        'select role from workspace_members where user_id = $1 and deleted_at is null for update', [userId])).rows[0];
+      if (!target) fail(404, 'not_found');
+      if (userId === agent.userId) fail(400, 'cannot_remove_self');
+      if (target.role === 'owner' || rank[target.role as Role] >= rank[agent.role]) fail(403, 'forbidden');
+
+      await tx.query('update workspace_members set deleted_at = now(), is_available = false where user_id = $1', [userId]);
+      const released = (await tx.query(
+        `update conversations set assignee_id = null, updated_at = now()
+         where assignee_id = $1 and status in ('open', 'pending') returning id`, [userId])).rows.map((r) => r.id as string);
+      for (const id of released) {
+        await tx.query(
+          `insert into conversation_events (id, workspace_id, conversation_id, actor_type, actor_user_id, kind, data)
+           values ($1, $2, $3, 'agent', $4, 'assigned', $5)`,
+          [uuidv7(), agent.workspaceId, id, agent.userId, JSON.stringify({ assigneeId: null, previousAssigneeId: userId, reason: 'member_removed' })]);
+      }
+      await this.audit.log(tx, { workspaceId: agent.workspaceId, actorUserId: agent.userId, action: 'member.removed', targetType: 'user', targetId: userId, ip, data: { role: target.role, conversationsUnassigned: released.length } });
+      after(() => this.realtime.disconnectAgent(agent.workspaceId, userId));
+      return { removed: userId, conversationsUnassigned: released.length };
+    });
+  }
+
+  /** Only the owner changes roles, and only between admin and agent. */
+  async changeRole(agent: AgentContext, userId: string, role: 'admin' | 'agent', ip: string | null) {
+    return this.db.tenant(agent.workspaceId, async (tx) => {
+      const target = (await tx.query(
+        'select role from workspace_members where user_id = $1 and deleted_at is null for update', [userId])).rows[0];
+      if (!target) fail(404, 'not_found');
+      if (target.role === 'owner') fail(403, 'forbidden');
+      await tx.query('update workspace_members set role = $2 where user_id = $1', [userId, role]);
+      await this.audit.log(tx, { workspaceId: agent.workspaceId, actorUserId: agent.userId, action: 'member.role_changed', targetType: 'user', targetId: userId, ip, data: { from: target.role, to: role } });
+      return { userId, role };
+    });
   }
 
   async setAvailability(agent: AgentContext, available: boolean) {

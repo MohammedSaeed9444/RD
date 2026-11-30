@@ -20,7 +20,7 @@ export async function startTestEnv(): Promise<TestEnv> {
   const port = 55000 + Math.floor(Math.random() * 5000);
   const dir = mkdtempSync(join(tmpdir(), 'sp-test-'));
   const { default: EmbeddedPostgres } = await import('embedded-postgres' as string);
-  const pg = new EmbeddedPostgres({ databaseDir: dir, user: 'postgres', password: 'postgres', port, persistent: false, onLog: () => {} });
+  const pg = new EmbeddedPostgres({ databaseDir: dir, user: 'postgres', password: 'postgres', port, persistent: false, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {} });
   await pg.initialise();
   await pg.start();
   await pg.createDatabase('support');
@@ -42,7 +42,8 @@ export async function startTestEnv(): Promise<TestEnv> {
   console.log = log;
 
   const { createApp } = await import('../api/main');
-  const app = await createApp({ logger: false });
+  // TEST_LOG=1 shows server errors while debugging a test.
+  const app = await createApp({ logger: process.env.TEST_LOG ? undefined : false });
   await app.listen(0, '127.0.0.1');
   const url = `http://127.0.0.1:${app.getHttpServer().address().port}`;
 

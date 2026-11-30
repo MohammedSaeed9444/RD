@@ -66,7 +66,15 @@ async function start() {
   const identityToken = opts.getIdentityToken ? await opts.getIdentityToken().catch(() => null) : null;
   const guestToken = localStorage.getItem(guestKey()) ?? undefined;
   const res = await call<{ sessionToken: string; expiresAt: string; guestToken?: string; customer: { kind: string } }>(
-    'POST', '/v1/widget/session', { widgetKey: opts.widgetKey, identityToken: identityToken ?? undefined, guestToken });
+    'POST', '/v1/widget/session', {
+      widgetKey: opts.widgetKey, identityToken: identityToken ?? undefined, guestToken,
+      // Shown to agents as contact properties.
+      context: {
+        locale: navigator.language,
+        language: (navigator.language || '').split('-')[0] || undefined,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      },
+    });
   session = { token: res.sessionToken, expiresAt: res.expiresAt, sub: tokenSub(identityToken) };
   if (res.guestToken) localStorage.setItem(guestKey(), res.guestToken);
   // Once identified, the guest has been merged: its token is no longer needed.
@@ -292,7 +300,7 @@ function buildUi() {
       <p class="error" hidden></p>
       <form class="composer">
         <label class="sr-only" for="spw-input">Message</label>
-        <textarea id="spw-input" rows="2" maxlength="10000" placeholder="Write a message"></textarea>
+        <textarea id="spw-input" rows="2" maxlength="10000" dir="auto" placeholder="Write a message"></textarea>
         <button type="submit">Send</button>
       </form>
     </section>`;
@@ -376,6 +384,7 @@ function buildUi() {
       for (const m of messages) {
         const kind = m.senderType === 'customer' ? 'mine' : m.senderType === 'system' ? 'system' : 'theirs';
         const div = el('div', `msg ${kind}${m.pending ? ' pending' : ''}${m.failed ? ' failed' : ''}`, m.body);
+        div.dir = 'auto'; // Arabic and other right-to-left text reads correctly
         list.append(div);
         if (m.failed) list.append(el('div', 'meta', 'Not sent. Check your connection and try again.'));
         if (m === lastMine && conversation?.agentLastRead && conversation.agentLastRead >= m.createdAt) list.append(el('div', 'meta seen', 'Seen'));

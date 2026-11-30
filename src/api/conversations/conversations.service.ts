@@ -239,25 +239,53 @@ export class ConversationsService {
 
   // ------------------------------------------------------------------ agent side
 
-  async listForAgent(agent: AgentContext, filter: { status?: ConversationStatus; assignee?: 'me' | 'unassigned'; q?: string; label?: string }) {
+  /** Counts for the inbox views: mine, unassigned and all open conversations. */
+  async counts(agent: AgentContext) {
+    return this.db.tenant(agent.workspaceId, async (tx) => {
+      const r = (await tx.query(
+        `select count(*) filter (where assignee_id = $1)::int as mine,
+                count(*) filter (where assignee_id is null)::int as unassigned,
+                count(*)::int as "all"
+         from conversations where status = 'open'`, [agent.userId])).rows[0];
+      return r as { mine: number; unassigned: number; all: number };
+    });
+  }
+
+  async listForAgent(agent: AgentContext, filter: {
+    status?: ConversationStatus; assignee?: 'me' | 'unassigned'; q?: string; label?: string; app?: string; sort?: 'recent' | 'waiting';
+  }) {
+    // "Longest wait" puts first the conversations whose customer has waited longest for a reply.
+    const order = filter.sort === 'waiting'
+      ? `(lm.sender_type = 'customer') desc, lm.created_at asc nulls last`
+      : 'c.last_message_at desc nulls last';
     return this.db.tenant(agent.workspaceId, async (tx) => (await tx.query(
       `select c.*, cu.name as customer_name, cu.email as customer_email, cu.kind as customer_kind,
-         (select body from messages m where m.conversation_id = c.id order by m.created_at desc limit 1) as last_body,
+         a.name as app_name, lm.sender_type as last_sender, lm.created_at as last_at,
+         lm.body as last_body,
          (select count(*)::int from tickets t where t.conversation_id = c.id and t.status not in ('resolved', 'closed')) as open_tickets,
          (select coalesce(json_agg(json_build_object('id', l.id, 'name', l.name, 'color', l.color) order by l.name), '[]')
             from conversation_labels cl join labels l on l.id = cl.label_id where cl.conversation_id = c.id) as labels,
          (select rating from csat_responses s where s.conversation_id = c.id) as rating
-       from conversations c join customers cu on cu.id = c.customer_id
+       from conversations c
+       join customers cu on cu.id = c.customer_id
+       join apps a on a.id = c.app_id
+       left join lateral (select sender_type, created_at, body from messages m
+                          where m.conversation_id = c.id and not m.is_internal
+                          order by m.created_at desc limit 1) lm on true
        where ($1::conversation_status is null or c.status = $1)
          and ($2::text is null or ($2 = 'me' and c.assignee_id = $3) or ($2 = 'unassigned' and c.assignee_id is null))
          and ($4::text is null or exists (select 1 from messages m where m.conversation_id = c.id
                                           and m.search @@ plainto_tsquery('simple', $4)))
          and ($5::uuid is null or exists (select 1 from conversation_labels cl where cl.conversation_id = c.id and cl.label_id = $5))
-       order by c.last_message_at desc nulls last limit 200`,
-      [filter.status ?? null, filter.assignee ?? null, agent.userId, filter.q ?? null, filter.label ?? null])).rows.map((r) => ({
+         and ($6::uuid is null or c.app_id = $6)
+       order by ${order} limit 200`,
+      [filter.status ?? null, filter.assignee ?? null, agent.userId, filter.q ?? null, filter.label ?? null, filter.app ?? null])).rows.map((r) => ({
       ...toConversation(r),
       customer: { name: r.customer_name, email: r.customer_email, kind: r.customer_kind },
+      appName: r.app_name,
       lastMessage: r.last_body,
+      lastSender: r.last_sender,
+      lastAt: r.last_at,
       openTickets: r.open_tickets,
       labels: r.labels,
       rating: r.rating,
@@ -276,9 +304,23 @@ export class ConversationsService {
       const labels = await tx.query(
         'select l.id, l.name, l.color from conversation_labels cl join labels l on l.id = cl.label_id where cl.conversation_id = $1 order by l.name', [id]);
       const csat = await tx.query('select rating, comment, created_at from csat_responses where conversation_id = $1', [id]);
+      const app = await tx.query('select name, platform from apps where id = $1', [conv.app_id]);
+      const events = await tx.query(
+        `select kind, actor_type, actor_user_id, from_status, to_status, data, created_at
+         from conversation_events where conversation_id = $1 order by created_at`, [id]);
+      const previous = await tx.query(
+        `select c.id, c.status, c.created_at,
+           (select body from messages m where m.conversation_id = c.id and not m.is_internal order by m.created_at limit 1) as first_body
+         from conversations c where c.customer_id = $1 and c.id <> $2 order by c.created_at desc limit 10`, [conv.customer_id, id]);
       return {
         ...toConversation(conv), customer: customer.rows[0], messages: messages.rows.map(toMessage),
         tickets: tickets.rows, labels: labels.rows, csat: csat.rows[0] ?? null,
+        app: app.rows[0],
+        events: events.rows.map((e) => ({
+          kind: e.kind, actorType: e.actor_type, actorUserId: e.actor_user_id,
+          fromStatus: e.from_status, toStatus: e.to_status, data: e.data, createdAt: e.created_at,
+        })),
+        previousConversations: previous.rows.map((p) => ({ id: p.id, status: p.status, createdAt: p.created_at, firstMessage: p.first_body })),
       };
     });
   }
@@ -324,8 +366,15 @@ export class ConversationsService {
         const member = await tx.query('select 1 from workspace_members where user_id = $1 and deleted_at is null', [assigneeId]);
         if (!member.rowCount) fail(400, 'not_a_member');
       }
+      const before = (await tx.query('select assignee_id from conversations where id = $1 for update', [id])).rows[0];
+      if (!before) fail(404, 'not_found');
       const updated = (await tx.query('update conversations set assignee_id = $2, updated_at = now() where id = $1 returning *', [id, assigneeId])).rows[0];
-      if (!updated) fail(404, 'not_found');
+      if (before.assignee_id !== assigneeId) {
+        await tx.query(
+          `insert into conversation_events (id, workspace_id, conversation_id, actor_type, actor_user_id, kind, data)
+           values ($1, $2, $3, 'agent', $4, 'assigned', $5)`,
+          [uuidv7(), agent.workspaceId, id, agent.userId, JSON.stringify({ assigneeId, previousAssigneeId: before.assignee_id })]);
+      }
       const out = toConversation(updated);
       after(() => this.realtime.conversationUpdated(agent.workspaceId, updated.customer_id, out));
       return out;
