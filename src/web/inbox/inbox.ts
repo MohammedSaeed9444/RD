@@ -218,15 +218,28 @@ function ago(iso?: string | null) {
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 const customerName = (c: { name?: string | null; kind?: string }) => c.name ?? (c.kind === 'guest' ? 'Visitor' : 'Customer');
 
+// Line icons for the rail. Fixed strings written here, never user content.
+const ICONS = {
+  logo: '<path d="M5 5h14v10H9l-4 4z"/>',
+  inbox: '<path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.5 5h13L21 13v6H3v-6z"/>',
+  tickets: '<path d="M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4z"/><path d="M14 7v2M14 11v2M14 15v2"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+};
+function icon(name: keyof typeof ICONS, fill = false) {
+  const el = h('span', { 'aria-hidden': 'true' });
+  el.innerHTML = `<svg class="ico" viewBox="0 0 24 24" fill="${fill ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
+  return el;
+}
+
 function sidebar() {
   const me = members.find((m) => m.id === auth!.userId);
-  const nav = (id: typeof view, label: string, icon: string) =>
-    h('button', { class: 'nav', title: label, 'aria-label': label, 'aria-current': view === id ? 'page' : undefined, onclick: () => { view = id; render(); } }, icon);
+  const nav = (id: typeof view, label: string, ico: keyof typeof ICONS) =>
+    h('button', { class: 'nav', title: label, 'aria-label': label, 'aria-current': view === id ? 'page' : undefined, onclick: () => { view = id; render(); } }, icon(ico));
   return h('nav', { class: 'sidebar', 'aria-label': 'Main' },
-    h('div', { class: 'logo', 'aria-hidden': 'true' }, '💬'),
-    nav('conversations', 'Inbox', '📥'),
-    nav('tickets', 'Tickets', '🎫'),
-    auth!.role !== 'agent' ? nav('settings', 'Settings', '⚙️') : null,
+    h('div', { class: 'logo', 'aria-hidden': 'true' }, icon('logo', true)),
+    nav('conversations', 'Inbox', 'inbox'),
+    nav('tickets', 'Tickets', 'tickets'),
+    auth!.role !== 'agent' ? nav('settings', 'Settings', 'settings') : null,
     h('div', { class: 'grow' }),
     h('button', { class: 'nav', title: `${me?.name ?? ''}: sign out`, 'aria-label': 'Sign out', onclick: signOut }, avatar(me?.name, 'sm')));
 }
