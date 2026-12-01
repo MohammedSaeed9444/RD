@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 // All settings come from environment variables. Development defaults exist so
 // the app runs locally with no setup; production refuses to start without them.
 const isProd = process.env.NODE_ENV === 'production';
@@ -19,6 +21,9 @@ export const config = {
   // Migrations and background sweeps connect as the owning role.
   dbSystem: setting('DATABASE_URL_SYSTEM', 'postgres://postgres:postgres@localhost:54329/support'),
   appUserPassword: setting('APP_DB_PASSWORD', 'app_dev_password'),
+  // Hosted databases (Supabase) sign their certificates with their own CA.
+  // Point this at the downloaded CA file to encrypt and verify the server.
+  dbCaFile: process.env.DATABASE_CA_FILE,
 
   agentJwtSecret: setting('AGENT_JWT_SECRET', 'dev-only-agent-jwt-secret-change-me'),
   // 32 bytes, base64. Stands in for a KMS data key: encrypts signing secrets at rest.
@@ -29,3 +34,15 @@ export const config = {
   widgetSessionHours: Number(process.env.WIDGET_SESSION_HOURS ?? 24),
   sweepIntervalMs: Number(process.env.SWEEP_INTERVAL_MS ?? 60_000),
 };
+
+/**
+ * Connection settings for node-postgres. With DATABASE_CA_FILE set, TLS is
+ * required and the server certificate is checked against that CA; any sslmode
+ * in the URL is dropped so it cannot weaken the check.
+ */
+export function pgConnection(url: string): { connectionString: string; ssl?: { ca: string; rejectUnauthorized: true } } {
+  if (!config.dbCaFile) return { connectionString: url };
+  const parsed = new URL(url);
+  parsed.searchParams.delete('sslmode');
+  return { connectionString: parsed.toString(), ssl: { ca: readFileSync(config.dbCaFile, 'utf8'), rejectUnauthorized: true } };
+}

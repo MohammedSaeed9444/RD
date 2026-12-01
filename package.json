@@ -13,6 +13,8 @@
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.web.json && node scripts/build-web.mjs",
     "start": "node dist/api/main.js",
     "dev": "npm run build && npm run migrate && npm start",
+    "migrate:env": "node --env-file=.env dist/api/db/migrate.js",
+    "start:env": "node --env-file=.env dist/api/main.js",
     "demo:seed": "node scripts/seed-demo.mjs",
     "demo:host": "node examples/host-app/server.mjs",
     "test": "npm run build && node --test --test-concurrency=1 \"dist/test/**/*.test.js\""

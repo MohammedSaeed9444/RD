@@ -71,6 +71,23 @@ Development uses safe defaults. With `NODE_ENV=production`, these are required:
 | `SECRET_ENCRYPTION_KEY` | 32 bytes, base64; encrypts app signing secrets at rest |
 | `REDIS_URL` | Optional: shares WebSocket events and replay protection across instances |
 | `PUBLIC_URL`, `PORT` | Links in emails; listening port |
+| `DATABASE_CA_FILE` | Optional: CA certificate for the database; when set, TLS is required and verified |
+
+## Run against Supabase
+
+The same schema runs on a hosted Supabase project. Supabase publishes the `public` schema through its automatic REST API; migration `004_close_hosted_api_roles.sql` removes every grant from its `anon`, `authenticated` and `service_role` roles, so the database is reachable only through this API as `app_user`. Supabase's table list will still say `users` and `schema_migrations` have no row-level security. That is expected: no API role can read them.
+
+1. Copy `.env.example` to `.env` and fill it in. Use the **session pooler** (port 5432); the user name is `app_user.<project-ref>` or `postgres.<project-ref>`.
+2. For certificate checking, download the CA from Supabase (Project Settings > Database > SSL Configuration) and set `DATABASE_CA_FILE`. Without it, `sslmode=no-verify` still encrypts the connection but does not check the server.
+3. Run:
+
+```
+npm run build
+npm run migrate:env
+npm run start:env
+```
+
+`migrate:env` applies any new migrations and sets the `app_user` password from `APP_DB_PASSWORD`. Plain `npm run dev`, `npm start` and `npm test` ignore `.env` and keep using the local database.
 
 ## Not built yet
 

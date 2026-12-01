@@ -1,6 +1,6 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
-import { config } from '../config';
+import { config, pgConnection } from '../config';
 
 export type Tx = PoolClient;
 /** Registers work to run only after the transaction commits (events, emails). */
@@ -9,9 +9,9 @@ export type AfterCommit = (fn: () => unknown) => void;
 @Injectable()
 export class Db implements OnModuleDestroy {
   /** Connects as app_user: row-level security always applies. */
-  private readonly appPool = new Pool({ connectionString: config.dbApp, max: 20 });
+  private readonly appPool = new Pool({ ...pgConnection(config.dbApp), max: 20 });
   /** Connects as the owning role: only for background sweeps across workspaces. */
-  private readonly systemPool = new Pool({ connectionString: config.dbSystem, max: 4 });
+  private readonly systemPool = new Pool({ ...pgConnection(config.dbSystem), max: 4 });
 
   /** Runs fn in a transaction scoped to one workspace. */
   tenant<T>(workspaceId: string, fn: (tx: Tx, after: AfterCommit) => Promise<T>): Promise<T> {

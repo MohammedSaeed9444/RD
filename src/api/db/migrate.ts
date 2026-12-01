@@ -1,13 +1,13 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Client } from 'pg';
-import { config } from '../config';
+import { config, pgConnection } from '../config';
 
 const MIGRATIONS_DIR = resolve(__dirname, '../../../migrations');
 
 /** Applies pending SQL migrations in file-name order, each in its own transaction. */
 export async function runMigrations(systemUrl = config.dbSystem, appUserPassword = config.appUserPassword) {
-  const client = new Client({ connectionString: systemUrl });
+  const client = new Client(pgConnection(systemUrl));
   await client.connect();
   try {
     // Messages can be in any language (Arabic, for example), so the database must be UTF-8.
