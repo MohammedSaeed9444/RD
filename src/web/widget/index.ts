@@ -13,7 +13,7 @@ export interface InitOptions {
   title?: string;
 }
 
-interface Message { id: string; conversationId: string; senderType: string; body: string; createdAt: string; pending?: boolean; failed?: boolean }
+interface Message { id: string; conversationId: string; senderType: string; body: string; createdAt: string; clientMessageId?: string | null; pending?: boolean; failed?: boolean }
 interface Conversation { id: string; status: string; agentLastRead?: string | null; rated?: boolean }
 interface WidgetConfig { online: boolean; greeting: string; awayMessage: string; csatEnabled: boolean }
 
@@ -144,7 +144,10 @@ async function markRead() {
 }
 
 function upsert(m: Message) {
-  const i = messages.findIndex((x) => x.id === m.id);
+  // The saved copy of a message replaces its "sending" placeholder, whichever arrives
+  // first (the send response, the live event or a refresh), so it never shows twice.
+  let i = messages.findIndex((x) => x.id === m.id);
+  if (i < 0 && m.clientMessageId) i = messages.findIndex((x) => x.pending && x.id === m.clientMessageId);
   if (i >= 0) messages[i] = m;
   else messages.push(m);
   render();
@@ -291,7 +294,7 @@ function buildUi() {
     <button class="launcher" aria-label="Open chat" aria-expanded="false">Chat</button>
     <section class="panel" role="dialog" aria-label="Support chat" hidden>
       <header>
-        <div><div class="title"></div><div class="status"></div></div>
+        <div><div class="title" dir="auto"></div><div class="status" dir="auto"></div></div>
         <button class="close" aria-label="Close chat">×</button>
       </header>
       <div class="messages" role="log" aria-live="polite"></div>
@@ -379,7 +382,7 @@ function buildUi() {
     render() {
       status.textContent = !config ? '' : config.online ? 'We are online' : 'We are away. Leave a message.';
       list.replaceChildren();
-      if (!messages.length) list.append(el('p', 'empty', config?.greeting ?? 'Hi! How can we help?'));
+      if (!messages.length) { const p = el('p', 'empty', config?.greeting ?? 'Hi! How can we help?'); p.dir = 'auto'; list.append(p); }
       const lastMine = [...messages].reverse().find((m) => m.senderType === 'customer' && !m.pending && !m.failed);
       for (const m of messages) {
         const kind = m.senderType === 'customer' ? 'mine' : m.senderType === 'system' ? 'system' : 'theirs';
