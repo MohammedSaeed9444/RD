@@ -17,7 +17,8 @@
     "start:env": "node --env-file=.env dist/api/main.js",
     "demo:seed": "node scripts/seed-demo.mjs",
     "demo:host": "node examples/host-app/server.mjs",
-    "test": "npm run build && node --test --test-concurrency=1 \"dist/test/**/*.test.js\""
+    "test": "npm run build && node --test --test-concurrency=1 \"dist/test/**/*.test.js\"",
+    "demo:live": "node examples/host-app/server.mjs examples/host-app/live-config.json"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.12",

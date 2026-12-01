@@ -144,7 +144,7 @@ function connectSocket() {
   socket.on('conversation.read', refresh);
   socket.on('csat.created', refresh);
   socket.on('ticket.updated', refresh);
-  socket.on('notification', (n: { kind: string }) => { if (n.kind === 'customer_replied') refresh(); });
+  socket.on('notification', (n: { kind: string }) => { if (n.kind === 'customer_replied' || n.kind === 'assigned') refresh(); });
   // Typing updates only the indicator line, never the whole page.
   socket.on('typing', (t: { conversationId: string; who: string; userId?: string; typing: boolean }) => {
     if (!t.typing) typingNow.delete(t.conversationId);
@@ -352,6 +352,7 @@ const STATUS_WORDS: Record<string, string> = { open: 'reopened', pending: 'set t
 function activityText(e: any, customer: string): string {
   const who = e.actorType === 'agent' ? memberName(e.actorUserId) : e.actorType === 'customer' ? customer : 'the system';
   if (e.kind === 'assigned') {
+    if (e.data.reason === 'auto') return `Assigned automatically to ${memberName(e.data.assigneeId)}`;
     return e.data.assigneeId ? `Assigned to ${memberName(e.data.assigneeId)} by ${who}` : `Unassigned by ${who}`;
   }
   if (e.kind === 'label_added') return `${who} added the label "${e.data.name}"`;
@@ -389,10 +390,18 @@ async function conversationDetail(id: string) {
         h('option', { value: '' }, '▾'), h('option', { value: 'open' }, 'Back to open'))
       : null;
 
+  // Admins and the owner move any conversation to anyone. Agents take unassigned
+  // conversations for themselves and hand back their own; the server enforces this too.
+  const isAgent = auth!.role === 'agent';
+  const choices = !isAgent ? members
+    : members.filter((m) => m.id === auth!.userId || m.id === c.assigneeId);
+  const lockedForMe = isAgent && !!c.assigneeId && c.assigneeId !== auth!.userId;
   const assign = h('select', {
-    class: 'assign', 'aria-label': 'Assignee',
-    onchange: (e: Event) => call('POST', `/v1/conversations/${id}/assign`, { userId: (e.target as HTMLSelectElement).value || null }).then(render),
-  }, h('option', { value: '' }, 'Unassigned'), ...members.map((m) => h('option', { value: m.id, selected: m.id === c.assigneeId }, m.name)));
+    class: 'assign', 'aria-label': 'Assignee', disabled: lockedForMe,
+    title: lockedForMe ? 'Only a team leader can move this conversation' : '',
+    onchange: (e: Event) => call('POST', `/v1/conversations/${id}/assign`, { userId: (e.target as HTMLSelectElement).value || null })
+      .catch((err) => alert(err.message)).then(render),
+  }, h('option', { value: '' }, 'Unassigned'), ...choices.map((m) => h('option', { value: m.id, selected: m.id === c.assigneeId }, m.id === auth!.userId ? `${m.name} (me)` : m.name)));
 
   // Messages and activity, in time order.
   type Entry = { at: string; el: HTMLElement[] };
@@ -850,6 +859,8 @@ function workspaceForm(ws: any) {
         await call('PATCH', '/v1/workspace', {
           greeting: String(f.get('greeting')), awayMessage: String(f.get('awayMessage')),
           csatEnabled: !!f.get('csatEnabled'), businessHours,
+          autoAssign: !!f.get('autoAssign'),
+          maxOpenPerAgent: f.get('maxOpenPerAgent') ? Number(f.get('maxOpenPerAgent')) : null,
         });
         saved.textContent = 'Saved.';
       } catch (err) { alert((err as Error).message); }
@@ -859,6 +870,11 @@ function workspaceForm(ws: any) {
   h('label', { class: 'stack' }, 'Away message, sent automatically outside business hours or when nobody is available',
     h('textarea', { name: 'awayMessage', value: ws.awayMessage, required: true, rows: 2 })),
   h('label', { class: 'row' }, h('input', { type: 'checkbox', name: 'csatEnabled', checked: ws.csatEnabled }), 'Ask customers to rate resolved conversations'),
+  h('h3', {}, 'Distributing conversations'),
+  h('label', { class: 'row' }, h('input', { type: 'checkbox', name: 'autoAssign', checked: ws.autoAssign }),
+    'Assign new conversations automatically to the available teammate with the fewest open conversations'),
+  h('label', { class: 'stack' }, 'Most open conversations per teammate (leave empty for no limit). When everyone is full, new conversations wait in Unassigned.',
+    h('input', { type: 'number', name: 'maxOpenPerAgent', min: '1', max: '100', value: ws.maxOpenPerAgent ?? '', style: 'max-width:120px' })),
   h('h3', {}, 'Business hours'),
   h('label', { class: 'row' }, always, 'Always open'),
   tz, hoursTable,

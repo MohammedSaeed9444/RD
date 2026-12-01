@@ -6,7 +6,7 @@ import { config, pgConnection } from '../config';
 const MIGRATIONS_DIR = resolve(__dirname, '../../../migrations');
 
 /** Applies pending SQL migrations in file-name order, each in its own transaction. */
-export async function runMigrations(systemUrl = config.dbSystem, appUserPassword = config.appUserPassword) {
+export async function runMigrations(systemUrl = config.dbMigrate, appUserPassword = config.appUserPassword) {
   const client = new Client(pgConnection(systemUrl));
   await client.connect();
   try {

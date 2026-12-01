@@ -4,6 +4,7 @@ import { AuditService } from '../common/audit.service';
 import { uuidv7 } from '../common/crypto';
 import { fail } from '../common/http';
 import { Db, Tx } from '../db/db.service';
+import { AssignmentService } from '../conversations/assignment.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { BusinessHours, isWithinHours } from './business-hours';
 
@@ -13,12 +14,15 @@ export interface WorkspaceSettings {
   awayMessage?: string;
   greeting?: string;
   csatEnabled?: boolean;
+  autoAssign?: boolean;
+  maxOpenPerAgent?: number | null;
 }
 
 function toSettings(w: any) {
   return {
     id: w.id, name: w.name, timezone: w.timezone,
     businessHours: w.business_hours, awayMessage: w.away_message, greeting: w.greeting, csatEnabled: w.csat_enabled,
+    autoAssign: w.auto_assign, maxOpenPerAgent: w.max_open_per_agent,
   };
 }
 
@@ -27,7 +31,7 @@ const toLabel = (r: any) => ({ id: r.id, name: r.name, color: r.color });
 
 @Injectable()
 export class WorkspaceService {
-  constructor(private db: Db, private audit: AuditService, private realtime: RealtimeGateway) {}
+  constructor(private db: Db, private audit: AuditService, private realtime: RealtimeGateway, private assignment: AssignmentService) {}
 
   // ------------------------------------------------------------------ settings and availability
 
@@ -36,7 +40,7 @@ export class WorkspaceService {
   }
 
   update(agent: AgentContext, patch: WorkspaceSettings, ip: string | null) {
-    return this.db.tenant(agent.workspaceId, async (tx) => {
+    return this.db.tenant(agent.workspaceId, async (tx, after) => {
       const w = (await tx.query(
         `update workspaces set
            name = coalesce($1, name),
@@ -44,10 +48,15 @@ export class WorkspaceService {
            away_message = coalesce($4, away_message),
            greeting = coalesce($5, greeting),
            csat_enabled = coalesce($6, csat_enabled),
+           auto_assign = coalesce($7, auto_assign),
+           max_open_per_agent = case when $8 then $9::int else max_open_per_agent end,
            updated_at = now()
          returning *`,
         [patch.name ?? null, patch.businessHours !== undefined, patch.businessHours ? JSON.stringify(patch.businessHours) : null,
-          patch.awayMessage ?? null, patch.greeting ?? null, patch.csatEnabled ?? null])).rows[0];
+          patch.awayMessage ?? null, patch.greeting ?? null, patch.csatEnabled ?? null,
+          patch.autoAssign ?? null, patch.maxOpenPerAgent !== undefined, patch.maxOpenPerAgent ?? null])).rows[0];
+      // Turning distribution on, or raising the cap, can place waiting conversations now.
+      await this.assignment.fillQueue(tx, after, agent.workspaceId);
       await this.audit.log(tx, { workspaceId: agent.workspaceId, actorUserId: agent.userId, action: 'workspace.settings_updated', targetType: 'workspace', targetId: agent.workspaceId, ip, data: { fields: Object.keys(patch) } });
       return toSettings(w);
     });

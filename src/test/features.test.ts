@@ -21,6 +21,8 @@ before(async () => {
   const created = await createWebApp(req, owner.token);
   widgetKey = created.app.widgetKey;
   key = created.signingKey;
+  // These tests assign conversations by hand; automatic distribution has its own tests.
+  await req('PATCH', '/v1/workspace', { token: owner.token, body: { autoAssign: false } });
   const inv = await req('POST', '/v1/invitations', { token: owner.token, body: { email: 'helper@example.com', role: 'agent' } });
   agentToken = (await req('POST', '/v1/auth/accept-invite', { body: { token: inv.body.devToken, name: 'Helper', password: 'helper long password' } })).body.token;
 });

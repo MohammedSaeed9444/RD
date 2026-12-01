@@ -19,8 +19,11 @@ export const config = {
 
   // The API connects as app_user, which cannot bypass row-level security.
   dbApp: setting('DATABASE_URL', 'postgres://app_user:app_dev_password@localhost:54329/support'),
-  // Migrations and background sweeps connect as the owning role.
+  // Background sweeps: a role that bypasses row-level security (on Supabase, app_jobs).
   dbSystem: setting('DATABASE_URL_SYSTEM', 'postgres://postgres:postgres@localhost:54329/support'),
+  // Migrations need the owning role. Defaults to DATABASE_URL_SYSTEM, which is the
+  // owner in local development; set it only where migrations run.
+  dbMigrate: process.env.DATABASE_URL_MIGRATE ?? process.env.DATABASE_URL_SYSTEM ?? 'postgres://postgres:postgres@localhost:54329/support',
   appUserPassword: setting('APP_DB_PASSWORD', 'app_dev_password'),
   // Hosted databases (Supabase) sign their certificates with their own CA.
   // Point this at the downloaded CA file to encrypt and verify the server.

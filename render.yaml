@@ -10,8 +10,9 @@ services:
     region: singapore          # closest Render region to the Supabase project (Tokyo)
     branch: master
     buildCommand: npm ci --include=dev && npm run build
-    # Applies any new migrations, then starts the API.
-    startCommand: npm run migrate && npm start
+    # Migrations are applied separately with the owner's login (npm run migrate:env
+    # with DATABASE_URL_MIGRATE), so the running service never holds it.
+    startCommand: npm start
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV

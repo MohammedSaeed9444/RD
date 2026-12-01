@@ -10,6 +10,7 @@ import { MailerService } from './common/mailer.service';
 import { EphemeralStore } from './common/stores';
 import { ConversationsController } from './conversations/conversations.controller';
 import { CustomersController } from './customers/customers.controller';
+import { AssignmentService } from './conversations/assignment.service';
 import { ConversationsService } from './conversations/conversations.service';
 import { SweeperService } from './conversations/sweeper.service';
 import { Db } from './db/db.service';
@@ -31,7 +32,7 @@ import { WorkspaceService } from './workspace/workspace.service';
   providers: [
     Db, AuditService, MailerService, EphemeralStore, RealtimeGateway,
     AgentGuard, AuthService, AppsService, IdentityService, WidgetGuard,
-    ConversationsService, TicketsService, SweeperService, WorkspaceService,
+    AssignmentService, ConversationsService, TicketsService, SweeperService, WorkspaceService,
   ],
 })
 export class AppModule {}

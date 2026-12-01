@@ -5,6 +5,7 @@ import { AuditService } from '../common/audit.service';
 import { hashPassword, randomToken, sha256, uuidv7, verifyPassword } from '../common/crypto';
 import { fail } from '../common/http';
 import { MailerService } from '../common/mailer.service';
+import { AssignmentService } from '../conversations/assignment.service';
 import { Db, Tx } from '../db/db.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { AgentContext, Role, signAgentToken } from './agent-token';
@@ -20,7 +21,7 @@ function slugify(name: string) {
 
 @Injectable()
 export class AuthService {
-  constructor(private db: Db, private audit: AuditService, private mailer: MailerService, private realtime: RealtimeGateway) {}
+  constructor(private db: Db, private audit: AuditService, private mailer: MailerService, private realtime: RealtimeGateway, private assignment: AssignmentService) {}
 
   async signup(input: { email: string; name: string; password: string; workspaceName: string }, ip: string | null) {
     const userId = uuidv7();
@@ -161,6 +162,7 @@ export class AuthService {
       }
       await this.audit.log(tx, { workspaceId: agent.workspaceId, actorUserId: agent.userId, action: 'member.removed', targetType: 'user', targetId: userId, ip, data: { role: target.role, conversationsUnassigned: released.length } });
       after(() => this.realtime.disconnectAgent(agent.workspaceId, userId));
+      await this.assignment.fillQueue(tx, after, agent.workspaceId);
       return { removed: userId, conversationsUnassigned: released.length };
     });
   }
@@ -179,8 +181,11 @@ export class AuthService {
   }
 
   async setAvailability(agent: AgentContext, available: boolean) {
-    await this.db.tenant(agent.workspaceId, (tx) =>
-      tx.query('update workspace_members set is_available = $1 where user_id = $2', [available, agent.userId]));
+    await this.db.tenant(agent.workspaceId, async (tx, after) => {
+      await tx.query('update workspace_members set is_available = $1 where user_id = $2', [available, agent.userId]);
+      // Coming back picks up conversations that waited while everyone was away or full.
+      if (available) await this.assignment.fillQueue(tx, after, agent.workspaceId);
+    });
     return { available };
   }
 

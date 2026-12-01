@@ -6,36 +6,11 @@ import { MailerService } from '../common/mailer.service';
 import { AfterCommit, Db, Tx } from '../db/db.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { WorkspaceService } from '../workspace/workspace.service';
+import { AssignmentService } from './assignment.service';
 import { Actor, ConversationStatus, canMove, conversationMoves } from './state-machine';
 
-export function toMessage(r: any) {
-  return {
-    id: r.id,
-    conversationId: r.conversation_id,
-    senderType: r.sender_type,
-    senderUserId: r.sender_user_id,
-    body: r.body,
-    isInternal: r.is_internal,
-    clientMessageId: r.client_message_id,
-    createdAt: r.created_at,
-  };
-}
-
-export function toConversation(r: any) {
-  return {
-    id: r.id,
-    appId: r.app_id,
-    customerId: r.customer_id,
-    status: r.status,
-    assigneeId: r.assignee_id,
-    subject: r.subject,
-    lastMessageAt: r.last_message_at,
-    previousConversationId: r.previous_conversation_id,
-    customerLastRead: r.customer_last_read,
-    agentLastRead: r.agent_last_read,
-    createdAt: r.created_at,
-  };
-}
+import { toConversation, toMessage } from './mappers';
+export { toConversation, toMessage };
 
 const AWAY_REPLY_EVERY_HOURS = 12;
 
@@ -55,6 +30,7 @@ export class ConversationsService {
     private realtime: RealtimeGateway,
     private mailer: MailerService,
     private workspace: WorkspaceService,
+    private assignment: AssignmentService,
   ) {}
 
   /**
@@ -202,6 +178,7 @@ export class ConversationsService {
       await this.maybeAwayReply(tx, after, workspaceId, conv);
       const out = toConversation({ ...conv, last_message_at: message.createdAt });
       after(() => this.realtime.conversationUpdated(workspaceId, customerId, out));
+      await this.assignment.fillQueue(tx, after, workspaceId);
       return { conversation: out, message };
     });
   }
@@ -222,6 +199,8 @@ export class ConversationsService {
       let current = conv;
       if (!duplicate && (conv.status === 'pending' || conv.status === 'resolved')) {
         current = await this.transition(tx, after, workspaceId, conv, 'open', 'customer');
+        // A reopened conversation keeps its assignee; one with none joins the queue.
+        if (!current.assignee_id) await this.assignment.fillQueue(tx, after, workspaceId);
       }
       if (!duplicate) {
         await this.maybeAwayReply(tx, after, workspaceId, conv);
@@ -352,6 +331,8 @@ export class ConversationsService {
     return this.db.tenant(agent.workspaceId, async (tx, after) => {
       const conv = await this.lockConversation(tx, id);
       const updated = await this.transition(tx, after, agent.workspaceId, conv, to, 'agent', agent.userId);
+      // Leaving "open" frees a slot for whoever had it; reopening may need an assignee.
+      await this.assignment.fillQueue(tx, after, agent.workspaceId);
       // Resolving with unresolved tickets is allowed, with a warning listing them.
       const openTickets = to === 'resolved'
         ? (await tx.query(`select id, number, title, status from tickets where conversation_id = $1 and status not in ('resolved', 'closed')`, [id])).rows
@@ -368,15 +349,28 @@ export class ConversationsService {
       }
       const before = (await tx.query('select assignee_id from conversations where id = $1 for update', [id])).rows[0];
       if (!before) fail(404, 'not_found');
+      // Agents take unassigned conversations for themselves and hand back their own.
+      // Moving anyone else's conversation, or giving one to someone else, is for admins and the owner.
+      if (agent.role === 'agent') {
+        const mine = before.assignee_id === agent.userId;
+        const takingFree = before.assignee_id === null && assigneeId === agent.userId;
+        const handingBack = mine && assigneeId === null;
+        if (!(takingFree || handingBack || (mine && assigneeId === agent.userId))) fail(403, 'forbidden');
+      }
       const updated = (await tx.query('update conversations set assignee_id = $2, updated_at = now() where id = $1 returning *', [id, assigneeId])).rows[0];
       if (before.assignee_id !== assigneeId) {
         await tx.query(
           `insert into conversation_events (id, workspace_id, conversation_id, actor_type, actor_user_id, kind, data)
            values ($1, $2, $3, 'agent', $4, 'assigned', $5)`,
           [uuidv7(), agent.workspaceId, id, agent.userId, JSON.stringify({ assigneeId, previousAssigneeId: before.assignee_id })]);
+        if (assigneeId && assigneeId !== agent.userId) {
+          after(() => this.realtime.notifyAgents([assigneeId], { kind: 'assigned', conversationId: id }));
+        }
       }
       const out = toConversation(updated);
       after(() => this.realtime.conversationUpdated(agent.workspaceId, updated.customer_id, out));
+      // Someone's load went down; a waiting conversation may now fit.
+      if (before.assignee_id && before.assignee_id !== assigneeId) await this.assignment.fillQueue(tx, after, agent.workspaceId);
       return out;
     });
   }

@@ -3,5 +3,6 @@ dist/
 .pgdata/
 .env
 examples/host-app/demo-config.json
+examples/host-app/live-config.json
 *.log
 .pgdata-win1252-backup/

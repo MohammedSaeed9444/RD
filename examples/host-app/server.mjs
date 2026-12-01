@@ -1,13 +1,16 @@
 // A stand-in for a customer's own web app. It has its own (fake) login and
 // one backend endpoint that signs identity tokens, exactly as the
 // "Identity Token Flow" doc describes. Run: npm run demo:host
+// To test another server (such as the live site), pass another config file:
+// npm run demo:live uses live-config.json on port 4001. Without a
+// signingSecret in the config, the widget runs as a guest only.
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import jwt from 'jsonwebtoken';
 
-const cfg = JSON.parse(readFileSync(new URL('./demo-config.json', import.meta.url), 'utf8'));
-const PORT = 4000;
+const cfg = JSON.parse(readFileSync(process.argv[2] ?? new URL('./demo-config.json', import.meta.url), 'utf8'));
+const PORT = cfg.port ?? 4000;
 
 // The host app's own users. In a real app these come from its database.
 const USERS = {
@@ -56,7 +59,7 @@ createServer((req, res) => {
   const user = currentUser(req);
 
   if (url.pathname === '/support/identity-token') {
-    if (!user) { res.writeHead(401).end(); return; }
+    if (!user || !cfg.signingSecret) { res.writeHead(401).end(); return; }
     // The signing secret stays on this server; the browser only gets the token.
     const token = jwt.sign(
       { sub: user.id, name: user.name, email: user.email, attrs: { plan: user.plan }, jti: randomUUID() },

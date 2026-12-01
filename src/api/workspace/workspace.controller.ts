@@ -27,6 +27,8 @@ export class WorkspaceController {
       awayMessage: z.string().trim().min(1).max(1000).optional(),
       greeting: z.string().trim().min(1).max(500).optional(),
       csatEnabled: z.boolean().optional(),
+      autoAssign: z.boolean().optional(),
+      maxOpenPerAgent: z.number().int().min(1).max(100).nullable().optional(),
     }), body), clientIp(req));
   }
 

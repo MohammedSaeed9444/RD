@@ -65,7 +65,8 @@ Development uses safe defaults. With `NODE_ENV=production`, these are required:
 | Variable | Purpose |
 | --- | --- |
 | `DATABASE_URL` | Connection as `app_user` (row-level security applies) |
-| `DATABASE_URL_SYSTEM` | Connection as the owning role, for migrations and timer sweeps |
+| `DATABASE_URL_SYSTEM` | Connection for timer sweeps; bypasses row-level security (on Supabase, the limited `app_jobs` role) |
+| `DATABASE_URL_MIGRATE` | Optional: owner connection for migrations; defaults to `DATABASE_URL_SYSTEM` |
 | `APP_DB_PASSWORD` | Password set on `app_user` by the migration runner |
 | `AGENT_JWT_SECRET` | Signs agent login tokens |
 | `SECRET_ENCRYPTION_KEY` | 32 bytes, base64; encrypts app signing secrets at rest |
@@ -87,7 +88,9 @@ npm run migrate:env
 npm run start:env
 ```
 
-`migrate:env` applies any new migrations and sets the `app_user` password from `APP_DB_PASSWORD`. Plain `npm run dev`, `npm start` and `npm test` ignore `.env` and keep using the local database.
+`migrate:env` applies any new migrations with `DATABASE_URL_MIGRATE` (the `postgres` owner) and sets the `app_user` password from `APP_DB_PASSWORD`. The running app never needs the owner's password: background sweeps use the `app_jobs` role (migration 006), which can see every workspace but only update conversations and tickets and record their events.
+
+On Render the service runs `npm start` only; apply new migrations from your machine with `npm run migrate:env` before deploying code that needs them. Plain `npm run dev`, `npm start` and `npm test` ignore `.env` and keep using the local database.
 
 ## Not built yet
 
