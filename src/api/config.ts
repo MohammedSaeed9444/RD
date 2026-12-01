@@ -14,7 +14,8 @@ function setting(name: string, devDefault: string): string {
 export const config = {
   isProd,
   port: Number(process.env.PORT ?? 3000),
-  publicUrl: process.env.PUBLIC_URL ?? `http://localhost:${process.env.PORT ?? 3000}`,
+  // Render sets RENDER_EXTERNAL_URL to the service's public https address.
+  publicUrl: process.env.PUBLIC_URL ?? process.env.RENDER_EXTERNAL_URL ?? `http://localhost:${process.env.PORT ?? 3000}`,
 
   // The API connects as app_user, which cannot bypass row-level security.
   dbApp: setting('DATABASE_URL', 'postgres://app_user:app_dev_password@localhost:54329/support'),
@@ -34,6 +35,11 @@ export const config = {
   widgetSessionHours: Number(process.env.WIDGET_SESSION_HOURS ?? 24),
   sweepIntervalMs: Number(process.env.SWEEP_INTERVAL_MS ?? 60_000),
 };
+
+// A wrong-length key would only fail later, when a signing secret is first encrypted.
+if (Buffer.from(config.secretEncryptionKey, 'base64').length !== 32) {
+  throw new Error('SECRET_ENCRYPTION_KEY must be 32 bytes, base64-encoded');
+}
 
 /**
  * Connection settings for node-postgres. With DATABASE_CA_FILE set, TLS is

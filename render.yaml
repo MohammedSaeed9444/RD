@@ -1,0 +1,31 @@
+# Render Blueprint: one web service serving the API, the agent inbox (/inbox)
+# and the widget script (/static/widget.js). The database is on Supabase.
+# In Render: New > Blueprint, pick this repository, then fill in the three
+# database values it asks for (they are in your local .env).
+services:
+  - type: web
+    name: support-platform
+    runtime: node
+    plan: free
+    region: singapore          # closest Render region to the Supabase project (Tokyo)
+    branch: master
+    buildCommand: npm ci --include=dev && npm run build
+    # Applies any new migrations, then starts the API.
+    startCommand: npm run migrate && npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "24"
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_SYSTEM
+        sync: false
+      - key: APP_DB_PASSWORD
+        sync: false
+      # Random 256-bit values, generated once by Render and kept across deploys.
+      - key: AGENT_JWT_SECRET
+        generateValue: true
+      - key: SECRET_ENCRYPTION_KEY
+        generateValue: true
