@@ -28,7 +28,6 @@ let selectedTicket: string | null = null;
 let members: Array<{ id: string; name: string; email: string; role: string; is_available: boolean }> = [];
 let labels: Array<{ id: string; name: string; color: string }> = [];
 let replies: Array<{ id: string; title: string; shortcut: string; body: string; createdBy: string }> = [];
-let labelFilter = '';
 /** Unsent reply text per conversation, so live updates never wipe a draft. */
 const drafts = new Map<string, string>();
 /** Who is typing in which conversation: conversationId -> text. */
@@ -188,12 +187,10 @@ const VIEWS: Array<[InboxView, string]> = [
 ];
 let inboxView: InboxView = 'mine';
 let sortBy: 'recent' | 'waiting' = 'recent';
-let appFilter = '';
 let apps: Array<{ id: string; name: string }> = [];
 let counts: { mine: number; unassigned: number; all: number } = { mine: 0, unassigned: 0, all: 0 };
 let composeMode: 'reply' | 'note' = 'reply';
 let editingContact = false;
-let showFilters = false;
 
 const PALETTE = ['#8250df', '#1f883d', '#bf8700', '#cf222e', '#0969da', '#bc4c00', '#1b7c83'];
 function avatar(name: string | null | undefined, size: 'sm' | 'md' | 'lg' = 'md') {
@@ -247,7 +244,7 @@ function sidebar() {
 function header(title: string) {
   const me = members.find((m) => m.id === auth!.userId);
   const available = h('input', {
-    type: 'checkbox', checked: !!me?.is_available,
+    type: 'checkbox', role: 'switch', class: 'switch', checked: !!me?.is_available,
     onchange: async (e: Event) => {
       await call('POST', '/v1/me/availability', { available: (e.target as HTMLInputElement).checked });
       members = await call('GET', '/v1/members');
@@ -256,7 +253,8 @@ function header(title: string) {
   });
   return h('header', { class: 'appbar' },
     h('h1', {}, title),
-    h('label', { class: `presence ${me?.is_available ? 'on' : ''}` }, available, me?.is_available ? 'Available' : 'Away'),
+    h('label', { class: `presence${me?.is_available ? ' on' : ''}`, title: me?.is_available ? 'You are receiving new conversations' : 'You will not be assigned new conversations' },
+      h('span', { class: 'dot', 'aria-hidden': 'true' }), me?.is_available ? 'Available' : 'Away', available),
     h('span', { class: 'who-am-i' }, me?.name ?? ''));
 }
 
@@ -294,8 +292,6 @@ function viewParams(): URLSearchParams {
   if (status) p.set('status', status);
   if (inboxView === 'mine') p.set('assignee', 'me');
   if (inboxView === 'unassigned') p.set('assignee', 'unassigned');
-  if (labelFilter) p.set('label', labelFilter);
-  if (appFilter) p.set('app', appFilter);
   p.set('sort', sortBy);
   return p;
 }
@@ -314,16 +310,6 @@ async function conversationsView() {
     class: 'view-picker', 'aria-label': 'Inbox view',
     onchange: (e: Event) => { inboxView = (e.target as HTMLSelectElement).value as InboxView; render(); },
   }, ...VIEWS.map(([id, label]) => h('option', { value: id, selected: id === inboxView }, countFor[id] !== undefined ? `${label} (${countFor[id]})` : label)));
-
-  const filtersActive = !!(labelFilter || appFilter);
-  const filterPanel = showFilters ? h('div', { class: 'filter-panel' },
-    h('label', { class: 'stack' }, 'App',
-      h('select', { onchange: (e: Event) => { appFilter = (e.target as HTMLSelectElement).value; render(); } },
-        h('option', { value: '' }, 'Any app'), ...apps.map((a) => h('option', { value: a.id, selected: a.id === appFilter }, a.name)))),
-    h('label', { class: 'stack' }, 'Label',
-      h('select', { onchange: (e: Event) => { labelFilter = (e.target as HTMLSelectElement).value; render(); } },
-        h('option', { value: '' }, 'Any label'), ...labels.map((l) => h('option', { value: l.id, selected: l.id === labelFilter }, l.name)))),
-    filtersActive ? h('button', { onclick: () => { labelFilter = ''; appFilter = ''; render(); } }, 'Clear filters') : null) : null;
 
   const items = list.map((cv) => h('button', {
     class: `item conv-item${cv.id === selectedConv ? ' selected' : ''}`, 'aria-current': cv.id === selectedConv ? 'true' : undefined,
@@ -351,13 +337,10 @@ async function conversationsView() {
     h('section', { class: 'list', 'aria-label': 'Conversations' },
       h('div', { class: 'list-head' },
         viewPicker,
-        h('button', { class: `icon${filtersActive ? ' active' : ''}`, title: 'Filters', 'aria-label': 'Filters', 'aria-expanded': String(showFilters), onclick: () => { showFilters = !showFilters; render(); } }, '⚲'),
         h('button', {
           class: 'icon', title: sortBy === 'recent' ? 'Sorted by latest activity' : 'Sorted by longest wait',
           'aria-label': 'Change sort order', onclick: () => { sortBy = sortBy === 'recent' ? 'waiting' : 'recent'; render(); },
         }, '⇅')),
-      filterPanel,
-      h('div', { class: 'sort-note' }, sortBy === 'recent' ? 'Latest activity' : 'Longest wait time'),
       ...(items.length ? items : [h('p', { class: 'empty' }, 'No conversations here')])),
     detail);
 }
