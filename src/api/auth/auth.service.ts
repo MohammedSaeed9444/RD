@@ -6,7 +6,7 @@ import { hashPassword, randomToken, sha256, uuidv7, verifyPassword } from '../co
 import { fail } from '../common/http';
 import { MailerService } from '../common/mailer.service';
 import { AssignmentService } from '../conversations/assignment.service';
-import { Db, Tx } from '../db/db.service';
+import { AfterCommit, Db, Tx } from '../db/db.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { AgentContext, Role, signAgentToken } from './agent-token';
 
@@ -14,7 +14,7 @@ const rank: Record<Role, number> = { agent: 1, admin: 2, owner: 3 };
 
 const VERIFY_ISSUER = 'support-platform/verify-email';
 
-function slugify(name: string) {
+export function slugify(name: string) {
   const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'workspace';
   return `${base}-${randomToken('', 4).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5)}`;
 }
@@ -89,16 +89,19 @@ export class AuthService {
     if (input.role === 'owner') fail(400, 'cannot_invite_owner');
     const token = randomToken('inv_');
     const id = uuidv7();
+    const inviteUrl = `${config.publicUrl}/inbox#invite=${token}`;
     await this.db.tenant(agent.workspaceId, async (tx, after) => {
       await tx.query(
         `insert into invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at)
          values ($1, $2, $3, $4, $5, $6, now() + interval '7 days')`,
         [id, agent.workspaceId, input.email, input.role, sha256(token), agent.userId]);
       await this.audit.log(tx, { workspaceId: agent.workspaceId, actorUserId: agent.userId, action: 'member.invited', targetType: 'invitation', targetId: id, ip, data: { email: input.email, role: input.role } });
-      after(() => this.mailer.send({ to: input.email, subject: 'You are invited to a support workspace', text: `Join here: ${config.publicUrl}/inbox#invite=${token}` }));
+      after(() => this.mailer.send({ to: input.email, subject: 'You are invited to a support workspace', text: `Join here: ${inviteUrl}` }));
     });
-    // The token is only ever delivered by email; returned here in development for convenience.
-    return { invitationId: id, ...(config.isProd ? {} : { devToken: token }) };
+    // The admin who invited gets the link once, to send it themselves (email is
+    // not always set up). Only its hash is stored, so it cannot be shown again;
+    // a lost link is replaced by inviting the same email again.
+    return { invitationId: id, inviteUrl, expiresInDays: 7, ...(config.isProd ? {} : { devToken: token }) };
   }
 
   async acceptInvite(input: { token: string; name: string; password: string }, ip: string | null) {
@@ -150,21 +153,30 @@ export class AuthService {
       if (userId === agent.userId) fail(400, 'cannot_remove_self');
       if (target.role === 'owner' || rank[target.role as Role] >= rank[agent.role]) fail(403, 'forbidden');
 
-      await tx.query('update workspace_members set deleted_at = now(), is_available = false where user_id = $1', [userId]);
-      const released = (await tx.query(
-        `update conversations set assignee_id = null, updated_at = now()
-         where assignee_id = $1 and status in ('open', 'pending') returning id`, [userId])).rows.map((r) => r.id as string);
-      for (const id of released) {
-        await tx.query(
-          `insert into conversation_events (id, workspace_id, conversation_id, actor_type, actor_user_id, kind, data)
-           values ($1, $2, $3, 'agent', $4, 'assigned', $5)`,
-          [uuidv7(), agent.workspaceId, id, agent.userId, JSON.stringify({ assigneeId: null, previousAssigneeId: userId, reason: 'member_removed' })]);
-      }
-      await this.audit.log(tx, { workspaceId: agent.workspaceId, actorUserId: agent.userId, action: 'member.removed', targetType: 'user', targetId: userId, ip, data: { role: target.role, conversationsUnassigned: released.length } });
-      after(() => this.realtime.disconnectAgent(agent.workspaceId, userId));
-      await this.assignment.fillQueue(tx, after, agent.workspaceId);
-      return { removed: userId, conversationsUnassigned: released.length };
+      return this.releaseMember(tx, after, agent.workspaceId, agent.userId, userId, target.role, ip);
     });
+  }
+
+  /**
+   * Takes someone out of a workspace: their open conversations go back to the
+   * queue (and are redistributed), and their open inbox connections are cut.
+   * Callers check who may do this; also used by the platform dashboard.
+   */
+  async releaseMember(tx: Tx, after: AfterCommit, workspaceId: string, actorUserId: string, userId: string, role: string, ip: string | null, actorType: 'agent' | 'system' = 'agent') {
+    await tx.query('update workspace_members set deleted_at = now(), is_available = false where user_id = $1', [userId]);
+    const released = (await tx.query(
+      `update conversations set assignee_id = null, updated_at = now()
+       where assignee_id = $1 and status in ('open', 'pending') returning id`, [userId])).rows.map((r) => r.id as string);
+    for (const id of released) {
+      await tx.query(
+        `insert into conversation_events (id, workspace_id, conversation_id, actor_type, actor_user_id, kind, data)
+         values ($1, $2, $3, $4, $5, 'assigned', $6)`,
+        [uuidv7(), workspaceId, id, actorType, actorType === 'agent' ? actorUserId : null, JSON.stringify({ assigneeId: null, previousAssigneeId: userId, reason: 'member_removed' })]);
+    }
+    await this.audit.log(tx, { workspaceId, actorUserId, action: 'member.removed', targetType: 'user', targetId: userId, ip, data: { role, conversationsUnassigned: released.length } });
+    after(() => this.realtime.disconnectAgent(workspaceId, userId));
+    await this.assignment.fillQueue(tx, after, workspaceId);
+    return { removed: userId, conversationsUnassigned: released.length };
   }
 
   /** Only the owner changes roles, and only between admin and agent. */

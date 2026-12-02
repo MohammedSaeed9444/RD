@@ -26,6 +26,17 @@ await build({
   target: ['es2020'],
   sourcemap: true,
 });
+await build({
+  entryPoints: ['src/web/admin/admin.ts'],
+  outfile: `${out}/admin.js`,
+  bundle: true,
+  minify: true,
+  format: 'iife',
+  target: ['es2020'],
+  sourcemap: true,
+});
+copyFileSync('src/web/admin/admin.html', `${out}/admin.html`);
+copyFileSync('src/web/admin/admin.css', `${out}/admin.css`);
 copyFileSync('src/web/inbox/inbox.html', `${out}/inbox.html`);
 copyFileSync('src/web/inbox/inbox.css', `${out}/inbox.css`);
 

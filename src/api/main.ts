@@ -21,6 +21,8 @@ export async function createApp(opts: { logger?: boolean } = {}): Promise<INestA
   const http = app.getHttpAdapter().getInstance();
   http.get('/', (_req: unknown, res: any) => res.redirect('/inbox'));
   http.get('/inbox', (_req: unknown, res: any) => res.sendFile(resolve(WEB_DIR, 'inbox.html')));
+  // The RD platform dashboard (for platform admins, not client teams).
+  http.get('/admin', (_req: unknown, res: any) => res.sendFile(resolve(WEB_DIR, 'admin.html')));
   app.enableShutdownHooks();
   return app;
 }

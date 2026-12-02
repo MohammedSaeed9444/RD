@@ -18,6 +18,8 @@
     "demo:seed": "node scripts/seed-demo.mjs",
     "demo:host": "node examples/host-app/server.mjs",
     "test": "npm run build && node --test --test-concurrency=1 \"dist/test/**/*.test.js\"",
+    "platform:admin": "node dist/api/db/platform-admin.js",
+    "platform:admin:env": "node --env-file=.env dist/api/db/platform-admin.js",
     "demo:live": "node examples/host-app/server.mjs examples/host-app/live-config.json"
   },
   "dependencies": {

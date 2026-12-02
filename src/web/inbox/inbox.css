@@ -191,3 +191,9 @@ details > summary { cursor: pointer; font-weight: 600; }
 code, pre { font-family: ui-monospace, "JetBrains Mono", Consolas, monospace; font-size: 12px; }
 pre { background: var(--soft); border: 1px solid var(--line); padding: 10px; border-radius: var(--radius); overflow-x: auto; white-space: pre-wrap; }
 .detail-empty { align-self: center; }
+
+/* Invitation link, shown once after inviting */
+.invite-link { background: var(--brand-soft); border: 1px solid #cfe1fd; padding: 12px; border-radius: var(--radius); display: flex; flex-direction: column; gap: 8px; }
+.invite-link p { margin: 0; }
+.invite-link .row input { flex: 1; min-width: 220px; font-family: ui-monospace, monospace; font-size: 12px; background: #fff; }
+.invite-link .muted { color: #475569; font-size: 12px; }

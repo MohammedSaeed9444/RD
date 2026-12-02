@@ -17,6 +17,9 @@ import { Db } from './db/db.service';
 import { HealthController } from './health.controller';
 import { IdentityService } from './identity/identity.service';
 import { WidgetController, WidgetGuard } from './identity/widget.controller';
+import { PlatformController } from './platform/platform.controller';
+import { PlatformGuard } from './platform/platform-token';
+import { PlatformService } from './platform/platform.service';
 import { RealtimeGateway } from './realtime/realtime.gateway';
 import { TicketsController } from './tickets/tickets.controller';
 import { TicketsService } from './tickets/tickets.service';
@@ -28,11 +31,12 @@ import { WorkspaceService } from './workspace/workspace.service';
   controllers: [
     HealthController, AuthController, AppsController, WidgetController,
     ConversationsController, TicketsController, AuditController, WorkspaceController, CustomersController,
+    PlatformController,
   ],
   providers: [
     Db, AuditService, MailerService, EphemeralStore, RealtimeGateway,
     AgentGuard, AuthService, AppsService, IdentityService, WidgetGuard,
-    AssignmentService, ConversationsService, TicketsService, SweeperService, WorkspaceService,
+    PlatformGuard, PlatformService, AssignmentService, ConversationsService, TicketsService, SweeperService, WorkspaceService,
   ],
 })
 export class AppModule {}

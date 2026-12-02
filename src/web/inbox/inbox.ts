@@ -748,24 +748,38 @@ async function settingsView() {
   h('label', { class: 'row' }, h('input', { type: 'checkbox', name: 'requireIdentity' }), 'Require signed-in customers (no guests)'),
   h('button', { class: 'primary', type: 'submit' }, 'Create app'));
 
-  const inviteResult = h('p', { class: 'notice', hidden: true });
+  // The link is shown once, right after inviting; the admin sends it privately
+  // (WhatsApp, SMS). It works for that email only and expires after 7 days.
+  const inviteResult = h('div', { class: 'invite-link', hidden: true });
   const invite = h('form', {
     class: 'card stack',
     onsubmit: async (e: Event) => {
       e.preventDefault();
-      const d = Object.fromEntries(new FormData(e.target as HTMLFormElement));
+      const form = e.target as HTMLFormElement;
+      const d = Object.fromEntries(new FormData(form));
       try {
         const res = await call('POST', '/v1/invitations', d);
-        inviteResult.textContent = res.devToken
-          ? `Invitation emailed. Development link: ${location.origin}/inbox#invite=${res.devToken}`
-          : 'Invitation emailed.';
+        const link = h('input', { type: 'text', readOnly: true, value: res.inviteUrl, 'aria-label': 'Invitation link', onfocus: (ev: Event) => (ev.target as HTMLInputElement).select() }) as HTMLInputElement;
+        const copy = h('button', {
+          type: 'button', class: 'primary',
+          onclick: async () => {
+            try { await navigator.clipboard.writeText(res.inviteUrl); } catch { link.select(); document.execCommand('copy'); }
+            copy.textContent = 'Copied ✓';
+            setTimeout(() => { copy.textContent = 'Copy link'; }, 2000);
+          },
+        }, 'Copy link');
+        inviteResult.replaceChildren(
+          h('p', {}, h('strong', {}, `Invitation for ${String(d.email)} (${String(d.role)})`)),
+          h('div', { class: 'row' }, link, copy),
+          h('p', { class: 'muted' }, 'Send this link privately, for example by WhatsApp. It works only for this email and expires in 7 days. It is shown only now: if it gets lost, invite the same email again.'));
         inviteResult.hidden = false;
+        form.reset();
       } catch (err) { alert((err as Error).message); }
     },
   }, h('h3', {}, 'Invite a teammate'),
   h('input', { name: 'email', type: 'email', placeholder: 'Email', required: true, 'aria-label': 'Email' }),
   h('select', { name: 'role', 'aria-label': 'Role' }, h('option', { value: 'agent' }, 'Agent'), h('option', { value: 'admin' }, 'Admin')),
-  h('button', { type: 'submit' }, 'Send invitation'), inviteResult);
+  h('button', { type: 'submit' }, 'Create invitation'), inviteResult);
 
   // Owners change roles; you can remove anyone below your own role, never the owner or yourself.
   const rank: Record<string, number> = { agent: 1, admin: 2, owner: 3 };

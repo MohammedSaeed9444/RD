@@ -127,3 +127,22 @@ describe('moving conversations', () => {
     assert.equal((await t.detail(id)).assigneeId, a.id);
   });
 });
+
+describe('invitation links', () => {
+  test('the inviting admin gets a link that lets the teammate join', async () => {
+    const t = await team(0);
+    const inv = await req('POST', '/v1/invitations', { token: t.leader.token, body: { email: `link-${Date.now()}@example.com`, role: 'agent' } });
+    assert.equal(inv.status, 201, JSON.stringify(inv.body));
+    assert.match(inv.body.inviteUrl, /\/inbox#invite=inv_/);
+    const token = new URL(inv.body.inviteUrl).hash.split('invite=')[1];
+    const joined = await req('POST', '/v1/auth/accept-invite', { body: { token, name: 'Linked', password: 'a long enough password' } });
+    assert.equal(joined.status, 200);
+    assert.equal(joined.body.role, 'agent');
+  });
+
+  test('agents cannot create invitations', async () => {
+    const t = await team(1);
+    const inv = await req('POST', '/v1/invitations', { token: t.staff[0].token, body: { email: 'x@example.com', role: 'agent' } });
+    assert.equal(inv.status, 403);
+  });
+});
