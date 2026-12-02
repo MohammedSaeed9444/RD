@@ -23,6 +23,18 @@ export class PlatformController {
     return op;
   }
 
+  @Get('accounts')
+  @UseGuards(PlatformGuard)
+  accounts() {
+    return this.platform.accounts();
+  }
+
+  @Delete('accounts/:userId')
+  @UseGuards(PlatformGuard)
+  deleteAccount(@Operator() op: PlatformAdmin, @Param('userId') userId: string, @Req() req: Request) {
+    return this.platform.deleteAccount(op, parse(uuid, userId), clientIp(req));
+  }
+
   @Get('workspaces')
   @UseGuards(PlatformGuard)
   workspaces() {

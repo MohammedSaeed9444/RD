@@ -32,6 +32,7 @@ const ICONS: Record<string, string> = {
   logout: '<path d="M10 17l1.4-1.4L8.8 13H20v-2H8.8l2.6-2.6L10 7l-5 5 5 5ZM4 5h8V3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8v-2H4V5Z"/>',
   alert: '<path d="M1 21h22L12 2 1 21Zm12-3h-2v-2h2v2Zm0-4h-2v-4h2v4Z"/>',
   link: '<path d="M10.6 13.4a1 1 0 0 1 0-1.4l3-3a3 3 0 0 1 4.2 4.2l-2 2-1.4-1.4 2-2a1 1 0 0 0-1.4-1.4l-3 3a1 1 0 0 1-1.4 0ZM13.4 10.6a1 1 0 0 1 0 1.4l-3 3a3 3 0 0 1-4.2-4.2l2-2 1.4 1.4-2 2a1 1 0 1 0 1.4 1.4l3-3a1 1 0 0 1 1.4 0Z"/>',
+  accounts: '<path d="M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4Zm0 2c-3.3 0-8 1.7-8 5v1h16v-1c0-3.3-4.7-5-8-5Z"/>',
   back: '<path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20v-2Z"/>',
 };
 function icon(name: string, cls = 'ico') {
@@ -57,9 +58,13 @@ interface Team { workspace: { id: string; name: string }; members: Member[]; inv
 interface Activity {
   id: string; action: string; at: string;
   actor: { name: string; platform: boolean } | null; target: { name: string; email: string } | null;
-  data: { email?: string; role?: string; from?: string; to?: string; fields?: string[]; conversationsUnassigned?: number };
+  data: { name?: string; email?: string; role?: string; from?: string; to?: string; fields?: string[]; conversationsUnassigned?: number };
 }
-type Route = { page: 'overview' } | { page: 'workspaces' } | { page: 'workspace'; id: string; tab: 'team' | 'invitations' | 'activity' };
+interface Account {
+  id: string; name: string; email: string; createdAt: string; platformAdmin: boolean;
+  memberships: Array<{ workspaceId: string; workspaceName: string; role: string; available: boolean; joinedAt: string }>;
+}
+type Route = { page: 'overview' } | { page: 'workspaces' } | { page: 'accounts' } | { page: 'workspace'; id: string; tab: 'team' | 'invitations' | 'activity' };
 
 const app = document.getElementById('app')!;
 const KEY = 'platform_auth';
@@ -72,6 +77,9 @@ let route: Route = parseRoute();
 let memberQuery = '';
 let roleFilter: 'all' | 'admin' | 'agent' = 'all';
 let wsQuery = '';
+let accounts: Account[] = [];
+let accountQuery = '';
+let accountCompany = 'all';
 
 const ERRORS: Record<string, string> = {
   invalid_credentials: 'Wrong email or password, or this account is not a platform admin.',
@@ -126,6 +134,7 @@ function parseRoute(): Route {
   const [, page, id, tab] = location.hash.split('/');
   if (page === 'ws' && id) return { page: 'workspace', id, tab: tab === 'invitations' || tab === 'activity' ? tab : 'team' };
   if (page === 'workspaces') return { page: 'workspaces' };
+  if (page === 'accounts') return { page: 'accounts' };
   return { page: 'overview' };
 }
 function go(hash: string) {
@@ -287,6 +296,7 @@ function renderLogin(note?: string) {
 
 async function refreshData() {
   workspaces = await call('GET', '/v1/platform/workspaces');
+  if (route.page === 'accounts') accounts = await call('GET', '/v1/platform/accounts');
   if (route.page === 'workspace') {
     const id = route.id;
     [team, activity] = await Promise.all([
@@ -306,7 +316,8 @@ async function load() {
 
 function render() {
   document.body.className = 'pf-body';
-  const page = route.page === 'overview' ? overviewPage() : route.page === 'workspaces' ? workspacesPage() : workspacePage(route.id, route.tab);
+  const page = route.page === 'overview' ? overviewPage() : route.page === 'workspaces' ? workspacesPage()
+    : route.page === 'accounts' ? accountsPage() : workspacePage(route.id, route.tab);
   app.replaceChildren(h('div', { class: 'shell' }, sidebar(), h('div', { class: 'content' }, page)));
 }
 
@@ -320,7 +331,8 @@ function sidebar() {
     h('div', { class: 'brand' }, h('span', { class: 'brand-mark' }, 'RD'), h('div', {}, h('strong', {}, 'RD Platform'), h('span', {}, 'Admin console'))),
     h('nav', { class: 'nav', 'aria-label': 'Main' },
       item('overview', 'Overview', '#/overview', waiting || undefined),
-      item('workspaces', 'Client workspaces', '#/workspaces', workspaces.length)),
+      item('workspaces', 'Client workspaces', '#/workspaces', workspaces.length),
+      item('accounts', 'Accounts', '#/accounts')),
     h('div', { class: 'side-label' }, 'Recent workspaces'),
     h('div', { class: 'nav' }, ...workspaces.slice(0, 6).map((w) => h('a', {
       class: 'nav-item ws', href: `#/ws/${w.id}/team`, 'aria-current': route.page === 'workspace' && route.id === w.id ? 'page' : undefined,
@@ -518,14 +530,18 @@ function memberTable(wsId: string, list: Member[]) {
             await refreshData();
           } catch (err) { fail(err); }
         },
-      }, 'Remove');
+      }, 'Remove from team');
+      const del = m.role === 'owner' ? null : h('button', {
+        class: 'ghost danger', title: 'Delete this account everywhere, not only from this workspace',
+        onclick: () => deleteAccount({ id: m.id, name: m.name, email: m.email, companies: [team!.workspace.name] }),
+      }, 'Delete account');
       return h('tr', {},
         h('td', {}, h('div', { class: 'who' }, avatar(m.name), h('div', {}, h('strong', { dir: 'auto' }, m.name), h('span', { class: 'muted small' }, m.email)))),
         h('td', {}, role),
         h('td', {}, h('span', { class: `dot-label ${m.available ? 'on' : ''}` }, h('i', {}), m.available ? 'Available' : 'Away')),
         h('td', { class: 'num' }, String(m.openConversations)),
         h('td', { class: 'muted' }, date(m.joinedAt)),
-        h('td', { class: 'right' }, remove));
+        h('td', { class: 'right' }, h('div', { class: 'row-actions' }, remove, del)));
     }))));
 }
 
@@ -569,6 +585,7 @@ function activityText(a: Activity): string {
     case 'member.joined': return `${target} joined the team`;
     case 'member.removed': return `${who} removed ${target}${a.data.conversationsUnassigned ? ` (${a.data.conversationsUnassigned} chats reassigned)` : ''}`;
     case 'member.role_changed': return `${who} changed ${target} from ${roleLabel(a.data.from ?? '')} to ${roleLabel(a.data.to ?? '')}`;
+    case 'account.deleted': return `${who} deleted the account of ${a.data.name ?? a.data.email} (${a.data.email})`;
     case 'invitation.revoked': return `${who} cancelled the invitation for ${a.data.email}`;
     case 'workspace.settings_updated': return `${who} changed the chat settings`;
     case 'app.created': return `${who} connected a new app`;
@@ -587,6 +604,78 @@ function activityTab() {
   return h('section', { class: 'card' }, h('ol', { class: 'timeline' }, ...activity.map((a) => h('li', {},
     h('span', { class: `tl-dot ${a.action.split('.')[0]}` }),
     h('div', {}, h('div', { dir: 'auto' }, activityText(a)), h('span', { class: 'muted small', title: new Date(a.at).toLocaleString() }, ago(a.at)))))));
+}
+
+// ------------------------------------------------------------------ accounts
+
+/** Deletes an account everywhere, after a confirmation that spells out what happens. */
+async function deleteAccount(a: { id: string; name: string; email: string; companies: string[] }) {
+  if (auth && a.email === auth.email) return toast('You cannot delete your own account.', 'error');
+  const where = a.companies.length
+    ? `They are removed from ${a.companies.join(', ')}, signed out at once, and their open chats go to other available teammates.`
+    : 'They are not in any workspace.';
+  const ok = await confirmBox({
+    title: `Delete ${a.name}'s account?`,
+    body: `${a.email} will no longer be able to sign in. ${where} Their name and email are erased; past messages show "Deleted user". This cannot be undone, but the same email can be invited again later as a new account.`,
+    action: 'Delete account', danger: true,
+  });
+  if (!ok) return;
+  try {
+    await call('DELETE', `/v1/platform/accounts/${a.id}`);
+    toast(`${a.name}'s account was deleted.`);
+    await refreshData();
+  } catch (err) { fail(err); }
+}
+
+function accountsPage() {
+  const holder = h('div', {});
+  const companies = [...new Map(accounts.flatMap((a) => a.memberships.map((m) => [m.workspaceId, m.workspaceName] as const))).entries()]
+    .sort((x, y) => x[1].localeCompare(y[1]));
+  const draw = () => {
+    const q = accountQuery.trim().toLowerCase();
+    const list = accounts.filter((a) =>
+      (accountCompany === 'all' || (accountCompany === 'none' ? !a.memberships.length : a.memberships.some((m) => m.workspaceId === accountCompany)))
+      && (!q || a.name.toLowerCase().includes(q) || a.email.toLowerCase().includes(q)));
+    holder.replaceChildren(list.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'tbl' },
+      h('thead', {}, h('tr', {}, ...['Account', 'Company and role', 'Created', ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, ...list.map((a) => {
+        const isMe = a.email === auth!.email;
+        return h('tr', {},
+          h('td', {}, h('div', { class: 'who' }, avatar(a.name), h('div', {},
+            h('strong', { dir: 'auto' }, a.name,
+              a.platformAdmin ? h('span', { class: 'chip dark' }, 'RD admin') : null,
+              isMe ? h('span', { class: 'chip grey' }, 'You') : null),
+            h('span', { class: 'muted small' }, a.email)))),
+          h('td', { class: 'wrap' }, a.memberships.length
+            ? h('div', { class: 'companies' }, ...a.memberships.map((m) => h('a', { class: 'company', href: `#/ws/${m.workspaceId}/team`, title: `Open ${m.workspaceName}` },
+              avatar(m.workspaceName, 'sm', true), h('span', { dir: 'auto' }, m.workspaceName),
+              h('span', { class: `chip ${m.role === 'owner' ? 'violet' : m.role === 'admin' ? 'blue' : 'grey'}` }, roleLabel(m.role)))))
+            : h('span', { class: 'muted' }, 'No company')),
+          h('td', { class: 'muted' }, date(a.createdAt)),
+          h('td', { class: 'right' }, isMe ? null : h('button', {
+            class: 'ghost danger',
+            onclick: () => deleteAccount({ id: a.id, name: a.name, email: a.email, companies: a.memberships.map((m) => m.workspaceName) }),
+          }, 'Delete account')));
+      }))))
+      : h('div', { class: 'empty' }, icon('accounts', 'ico lg'), h('strong', {}, 'No accounts match')));
+  };
+  draw();
+  const companySelect = h('select', {
+    'aria-label': 'Filter by company',
+    onchange: (e: Event) => { accountCompany = (e.target as HTMLSelectElement).value; draw(); },
+  }, h('option', { value: 'all', selected: accountCompany === 'all' }, 'All companies'),
+  ...companies.map(([id, name]) => h('option', { value: id, selected: accountCompany === id }, name)),
+  h('option', { value: 'none', selected: accountCompany === 'none' }, 'No company'));
+  return h('div', { class: 'page' },
+    topbar('Accounts', `${accounts.length} ${accounts.length === 1 ? 'account' : 'accounts'}. Search an email to see which company it belongs to.`),
+    h('section', { class: 'card' },
+      h('div', { class: 'toolbar' },
+        h('label', { class: 'search' }, icon('search', 'ico sm'), h('input', {
+          type: 'search', placeholder: 'Search by name or email', value: accountQuery, 'aria-label': 'Search accounts',
+          oninput: (e: Event) => { accountQuery = (e.target as HTMLInputElement).value; draw(); },
+        })),
+        companySelect),
+      holder));
 }
 
 void load();

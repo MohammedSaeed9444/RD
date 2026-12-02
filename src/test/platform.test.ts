@@ -135,3 +135,55 @@ describe('activity', () => {
     assert.equal(res.body[0].actor.platform, true);
   });
 });
+
+describe('accounts', () => {
+  test('each account lists the companies it belongs to, with its role', async () => {
+    const ws = (await P('POST', '/workspaces', { name: 'Acme Support' })).body.id;
+    const inv = await P('POST', `/workspaces/${ws}/invitations`, { email: 'lina@acme.test', role: 'agent' });
+    const lina = await join(inv.body.inviteUrl, 'Lina');
+    const list = (await P('GET', '/accounts')).body;
+    const row = list.find((a: any) => a.id === lina.user.id);
+    assert.deepEqual(row.memberships.map((m: any) => [m.workspaceName, m.role]), [['Acme Support', 'agent']]);
+    assert.ok(!('password_hash' in row) && !('passwordHash' in row));
+  });
+
+  test('deleting an account removes it everywhere and erases its details', async () => {
+    const a = (await P('POST', '/workspaces', { name: 'Del A' })).body.id;
+    const b = (await P('POST', '/workspaces', { name: 'Del B' })).body.id;
+    const invA = await P('POST', `/workspaces/${a}/invitations`, { email: 'gone@del.test', role: 'admin' });
+    const gone = await join(invA.body.inviteUrl, 'Gone');
+    // The same person in a second company.
+    const invB = await P('POST', `/workspaces/${b}/invitations`, { email: 'gone@del.test', role: 'agent' });
+    const tokenB = new URL(invB.body.inviteUrl).hash.split('invite=')[1];
+    assert.equal((await req('POST', '/v1/auth/accept-invite', { body: { token: tokenB, name: 'Gone', password: 'a long enough password' } })).status, 200);
+
+    const del = await P('DELETE', `/accounts/${gone.user.id}`);
+    assert.equal(del.status, 200, JSON.stringify(del.body));
+    assert.equal(del.body.workspacesLeft, 2);
+
+    // Signed out, cannot sign in, gone from both teams and from the list.
+    assert.equal((await req('GET', '/v1/conversations', { token: gone.token })).status, 401);
+    const login = await req('POST', '/v1/auth/login', { body: { email: 'gone@del.test', password: 'a long enough password' } });
+    assert.equal(login.status, 401);
+    for (const ws of [a, b]) assert.equal((await P('GET', `/workspaces/${ws}/team`)).body.members.length, 0);
+    assert.ok(!(await P('GET', '/accounts')).body.some((x: any) => x.id === gone.user.id));
+    const row = (await env.system.query('select name, email, password_hash from users where id = $1', [gone.user.id])).rows[0];
+    assert.equal(row.name, 'Deleted user');
+    assert.equal(row.password_hash, null);
+    assert.ok(!row.email.includes('gone@'));
+
+    // The email can be invited again as a new account.
+    const again = await P('POST', `/workspaces/${a}/invitations`, { email: 'gone@del.test', role: 'agent' });
+    const back = await join(again.body.inviteUrl, 'Back');
+    assert.notEqual(back.user.id, gone.user.id);
+
+    // The workspace activity says who was deleted.
+    const act = (await P('GET', `/workspaces/${a}/activity`)).body;
+    assert.ok(act.some((e: any) => e.action === 'account.deleted' && e.data.email === 'gone@del.test'));
+  });
+
+  test('you cannot delete your own account', async () => {
+    const me = (await P('GET', '/me')).body;
+    assert.equal((await P('DELETE', `/accounts/${me.userId}`)).status, 400);
+  });
+});

@@ -47,6 +47,41 @@ export class PlatformService {
     })));
   }
 
+  /** Every account and the companies (workspaces) it belongs to, with its role in each. */
+  async accounts() {
+    return this.db.global(async (tx) => (await tx.query('select * from platform_accounts()')).rows.map((r) => ({
+      id: r.id, name: r.name, email: r.email, createdAt: r.created_at, platformAdmin: r.is_platform_admin,
+      memberships: r.memberships as Array<{ workspaceId: string; workspaceName: string; role: string; available: boolean; joinedAt: string }>,
+    })));
+  }
+
+  /**
+   * Deletes an account for good: it leaves every workspace (its open chats go
+   * back to the queue and are redistributed, its connections are cut), and its
+   * sign-in, name and email are erased. The row stays, renamed "Deleted user",
+   * because past messages and the activity log refer to it.
+   */
+  async deleteAccount(op: PlatformAdmin, userId: string, ip: string | null) {
+    if (userId === op.userId) fail(400, 'cannot_delete_self');
+    const user = await this.db.global(async (tx) => (await tx.query(
+      'select id, name, email from users where id = $1 and deleted_at is null', [userId])).rows[0]);
+    if (!user) fail(404, 'not_found');
+    const memberships = await this.db.global(async (tx) => (await tx.query('select * from lookup_user_workspaces($1)', [userId])).rows);
+    for (const m of memberships) {
+      await this.db.tenant(m.workspace_id, async (tx, after) => {
+        const target = (await tx.query('select role from workspace_members where user_id = $1 and deleted_at is null for update', [userId])).rows[0];
+        if (!target) return;
+        await this.auth.releaseMember(tx, after, m.workspace_id, op.userId, userId, target.role, ip, 'system');
+        await this.audit.log(tx, { workspaceId: m.workspace_id, actorUserId: op.userId, action: 'account.deleted', targetType: 'user', targetId: userId, ip, data: { name: user.name, email: user.email, role: target.role, by: 'platform' } });
+      });
+    }
+    await this.db.global((tx) => tx.query(
+      `update users set name = 'Deleted user', email = 'deleted-' || id || '@deleted.invalid', password_hash = null,
+         email_verified_at = null, is_super_admin = false, deleted_at = now(), updated_at = now()
+       where id = $1 and deleted_at is null`, [userId]));
+    return { deleted: userId, workspacesLeft: memberships.length };
+  }
+
   /** A workspace for a new client, with no members yet: invite its team leader next. */
   async createWorkspace(op: PlatformAdmin, name: string, ip: string | null) {
     const id = uuidv7();
@@ -91,7 +126,7 @@ export class PlatformService {
       id: r.id, action: r.action, at: r.created_at,
       actor: r.actor_name ? { name: r.actor_name, platform: !!r.actor_is_platform || r.data?.by === 'platform' } : null,
       target: r.target_name ? { name: r.target_name, email: r.target_email } : null,
-      data: { email: r.data?.email, role: r.data?.role, from: r.data?.from, to: r.data?.to, fields: r.data?.fields, conversationsUnassigned: r.data?.conversationsUnassigned },
+      data: { name: r.data?.name, email: r.data?.email, role: r.data?.role, from: r.data?.from, to: r.data?.to, fields: r.data?.fields, conversationsUnassigned: r.data?.conversationsUnassigned },
     })));
   }
 
