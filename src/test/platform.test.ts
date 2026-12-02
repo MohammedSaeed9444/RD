@@ -123,3 +123,15 @@ describe('managing a client team', () => {
       'openConversations', 'pendingInvites', 'unassigned']);
   });
 });
+
+describe('activity', () => {
+  test('shows team changes with names, and nothing from conversations', async () => {
+    const ws = (await P('POST', '/workspaces', { name: 'Activity test' })).body.id;
+    await P('POST', `/workspaces/${ws}/invitations`, { email: 'a@act.test', role: 'agent' });
+    const res = await P('GET', `/workspaces/${ws}/activity`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.map((e: any) => e.action), ['member.invited', 'workspace.created']);
+    assert.equal(res.body[0].data.email, 'a@act.test');
+    assert.equal(res.body[0].actor.platform, true);
+  });
+});

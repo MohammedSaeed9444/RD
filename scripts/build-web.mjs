@@ -1,6 +1,6 @@
 // Bundles the widget and the agent inbox into dist/web.
 import { build } from 'esbuild';
-import { copyFileSync, mkdirSync, statSync } from 'node:fs';
+import { copyFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 
@@ -35,9 +35,14 @@ await build({
   target: ['es2020'],
   sourcemap: true,
 });
-copyFileSync('src/web/admin/admin.html', `${out}/admin.html`);
+// Pages link their scripts and styles with ?v=<build>, so a new deploy is never
+// hidden behind a cached copy (static files are cached for an hour).
+const version = Date.now().toString(36);
+const withVersion = (src, dest) => writeFileSync(dest,
+  readFileSync(src, 'utf8').replace(/(\/static\/[\w.-]+\.(?:css|js))(?=")/g, `$1?v=${version}`));
+withVersion('src/web/admin/admin.html', `${out}/admin.html`);
 copyFileSync('src/web/admin/admin.css', `${out}/admin.css`);
-copyFileSync('src/web/inbox/inbox.html', `${out}/inbox.html`);
+withVersion('src/web/inbox/inbox.html', `${out}/inbox.html`);
 copyFileSync('src/web/inbox/inbox.css', `${out}/inbox.css`);
 
 const gz = gzipSync(readFileSync(`${out}/widget.js`)).length;

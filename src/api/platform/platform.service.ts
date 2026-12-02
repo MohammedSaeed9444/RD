@@ -79,6 +79,22 @@ export class PlatformService {
     });
   }
 
+  /** Team and settings changes only (who invited, removed, changed roles); never message content. */
+  async activity(workspaceId: string) {
+    return this.db.tenant(workspaceId, async (tx) => (await tx.query(
+      `select a.id, a.action, a.data, a.created_at, a.target_type,
+         actor.name as actor_name, actor.is_super_admin as actor_is_platform, target.name as target_name, target.email as target_email
+       from audit_logs a
+       left join users actor on actor.id = a.actor_user_id
+       left join users target on a.target_type = 'user' and target.id = a.target_id
+       order by a.created_at desc limit 100`)).rows.map((r) => ({
+      id: r.id, action: r.action, at: r.created_at,
+      actor: r.actor_name ? { name: r.actor_name, platform: !!r.actor_is_platform || r.data?.by === 'platform' } : null,
+      target: r.target_name ? { name: r.target_name, email: r.target_email } : null,
+      data: { email: r.data?.email, role: r.data?.role, from: r.data?.from, to: r.data?.to, fields: r.data?.fields, conversationsUnassigned: r.data?.conversationsUnassigned },
+    })));
+  }
+
   async invite(op: PlatformAdmin, workspaceId: string, input: { email: string; role: TeamRole }, ip: string | null) {
     const token = randomToken('inv_');
     const id = uuidv7();

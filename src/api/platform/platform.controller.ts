@@ -42,6 +42,12 @@ export class PlatformController {
     return this.platform.team(parse(uuid, id));
   }
 
+  @Get('workspaces/:id/activity')
+  @UseGuards(PlatformGuard)
+  activity(@Param('id') id: string) {
+    return this.platform.activity(parse(uuid, id));
+  }
+
   @Post('workspaces/:id/invitations')
   @UseGuards(PlatformGuard)
   invite(@Operator() op: PlatformAdmin, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
