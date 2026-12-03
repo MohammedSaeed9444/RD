@@ -9,6 +9,7 @@ import { Api, TestEnv, api, createWebApp, identityToken, signupWorkspace, sleep,
 
 let env: TestEnv;
 let req: Api;
+let reasonId: string;
 let owner: { token: string; workspaceId: string; user: { id: string } };
 let agentToken: string;
 let widgetKey: string;
@@ -23,6 +24,8 @@ before(async () => {
   key = created.signingKey;
   // These tests assign conversations by hand; automatic distribution has its own tests.
   await req('PATCH', '/v1/workspace', { token: owner.token, body: { autoAssign: false } });
+  // New workspaces start with contact reasons; resolving needs one.
+  reasonId = (await req('GET', '/v1/contact-reasons', { token: owner.token })).body[0].id;
   const inv = await req('POST', '/v1/invitations', { token: owner.token, body: { email: 'helper@example.com', role: 'agent' } });
   agentToken = (await req('POST', '/v1/auth/accept-invite', { body: { token: inv.body.devToken, name: 'Helper', password: 'helper long password' } })).body.token;
 });
@@ -182,7 +185,7 @@ describe('satisfaction ratings', () => {
     const early = await req('POST', `/v1/widget/conversations/${conv}/rating`, { token: session, body: { rating: 5 } });
     assert.deepEqual([early.status, early.body.error], [409, 'not_resolved']);
 
-    await req('POST', `/v1/conversations/${conv}/status`, { token: owner.token, body: { to: 'resolved' } });
+    await req('POST', `/v1/conversations/${conv}/status`, { token: owner.token, body: { to: 'resolved', reasonId } });
     const list = await req('GET', '/v1/widget/conversations', { token: session });
     assert.equal(list.body[0].rated, false);
 
@@ -194,7 +197,7 @@ describe('satisfaction ratings', () => {
 
     const other = await customer('csat-2');
     const conv2 = await startChat(other, 'Help', 'csat-msg-0002');
-    await req('POST', `/v1/conversations/${conv2}/status`, { token: owner.token, body: { to: 'resolved' } });
+    await req('POST', `/v1/conversations/${conv2}/status`, { token: owner.token, body: { to: 'resolved', reasonId } });
     await req('POST', `/v1/widget/conversations/${conv2}/rating`, { token: other, body: { rating: 2 } });
 
     const report = await req('GET', '/v1/reports/csat?days=30', { token: owner.token });
@@ -212,7 +215,7 @@ describe('satisfaction ratings', () => {
   test('a customer cannot rate someone else\'s conversation, and ratings cannot be edited', async () => {
     const a = await customer('csat-3');
     const conv = await startChat(a, 'Help', 'csat-msg-0003');
-    await req('POST', `/v1/conversations/${conv}/status`, { token: owner.token, body: { to: 'resolved' } });
+    await req('POST', `/v1/conversations/${conv}/status`, { token: owner.token, body: { to: 'resolved', reasonId } });
     const b = await customer('csat-4');
     assert.equal((await req('POST', `/v1/widget/conversations/${conv}/rating`, { token: b, body: { rating: 1 } })).status, 404);
 
@@ -232,7 +235,7 @@ describe('satisfaction ratings', () => {
     await req('PATCH', '/v1/workspace', { token: owner.token, body: { csatEnabled: false } });
     const s = await customer('csat-5');
     const conv = await startChat(s, 'Help', 'csat-msg-0005');
-    await req('POST', `/v1/conversations/${conv}/status`, { token: owner.token, body: { to: 'resolved' } });
+    await req('POST', `/v1/conversations/${conv}/status`, { token: owner.token, body: { to: 'resolved', reasonId } });
     const res = await req('POST', `/v1/widget/conversations/${conv}/rating`, { token: s, body: { rating: 5 } });
     assert.deepEqual([res.status, res.body.error], [409, 'ratings_disabled']);
     await req('PATCH', '/v1/workspace', { token: owner.token, body: { csatEnabled: true } });
@@ -248,7 +251,7 @@ describe('inbox details', () => {
     await req('POST', `/v1/conversations/${conv}/assign`, { token: owner.token, body: { userId: owner.user.id } }); // no change: not logged twice
     const label = await req('POST', '/v1/labels', { token: owner.token, body: { name: 'activity-test' } });
     await req('PUT', `/v1/conversations/${conv}/labels/${label.body.id}`, { token: agentToken });
-    await req('POST', `/v1/conversations/${conv}/status`, { token: owner.token, body: { to: 'resolved' } });
+    await req('POST', `/v1/conversations/${conv}/status`, { token: owner.token, body: { to: 'resolved', reasonId } });
     await req('POST', `/v1/widget/conversations/${conv}/messages`, { token: session, body: { body: 'one more', clientMessageId: 'activity-0002' } });
 
     const detail = await req('GET', `/v1/conversations/${conv}`, { token: owner.token });

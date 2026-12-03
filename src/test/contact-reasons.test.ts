@@ -31,8 +31,20 @@ async function setup() {
 }
 
 describe('contact reasons', () => {
-  test('without reasons, resolving works as before', async () => {
+  test('a new workspace starts with three reasons, so resolving asks for one', async () => {
     const t = await setup();
+    const list = (await req('GET', '/v1/contact-reasons', { token: t.agent.token })).body;
+    assert.deepEqual(list.map((r: any) => r.name).sort(), ['Account or sign-in issue', 'General question', 'Technical problem']);
+    const id = await t.chat();
+    const r = await req('POST', `/v1/conversations/${id}/status`, { token: t.agent.token, body: { to: 'resolved' } });
+    assert.equal(r.status, 400);
+  });
+
+  test('with every reason deleted, resolving works without one', async () => {
+    const t = await setup();
+    for (const r of (await req('GET', '/v1/contact-reasons', { token: t.owner.token })).body) {
+      assert.equal((await req('DELETE', `/v1/contact-reasons/${r.id}`, { token: t.owner.token })).status, 200);
+    }
     const id = await t.chat();
     const r = await req('POST', `/v1/conversations/${id}/status`, { token: t.agent.token, body: { to: 'resolved' } });
     assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -48,7 +60,10 @@ describe('contact reasons', () => {
     const dup = await req('POST', '/v1/contact-reasons', { token: t.owner.token, body: { name: 'billing' } });
     assert.equal(dup.status, 409);
     const list = await req('GET', '/v1/contact-reasons', { token: t.agent.token });
-    assert.deepEqual(list.body.map((r: any) => r.name), ['Billing']);
+    assert.ok(list.body.some((r: any) => r.name === 'Billing'));
+    const edit = await req('PATCH', `/v1/contact-reasons/${made.body.id}`, { token: t.agent.token, body: { name: 'X' } });
+    assert.equal(edit.status, 403);
+    assert.equal((await req('DELETE', `/v1/contact-reasons/${made.body.id}`, { token: t.agent.token })).status, 403);
   });
 
   test('once reasons exist, resolving needs one, and it is recorded', async () => {
@@ -69,7 +84,7 @@ describe('contact reasons', () => {
     const ev = detail.events.find((e: any) => e.toStatus === 'resolved');
     assert.equal(ev.data.reason, 'Billing');
     const list = (await req('GET', '/v1/contact-reasons', { token: t.owner.token })).body;
-    assert.equal(list[0].usedLast30Days, 1);
+    assert.equal(list.find((r: any) => r.id === billing.id).usedLast30Days, 1);
 
     // Other moves do not take a reason.
     const reopen = await req('POST', `/v1/conversations/${id}/status`, { token: t.agent.token, body: { to: 'open', reasonId: billing.id } });

@@ -402,7 +402,12 @@ async function pickContactReason(): Promise<string | undefined | null> {
     h('h3', { id: 'reason-title' }, 'Why did the customer contact us?'),
     h('p', { class: 'meta' }, 'Choose a reason to resolve this conversation.'),
     search, list,
-    h('div', { class: 'row end' }, h('button', { type: 'button', onclick: () => finish(null) }, 'Cancel'), ok)));
+    h('div', { class: 'row between' },
+      auth!.role !== 'agent' ? h('button', {
+        type: 'button', class: 'link',
+        onclick: () => { finish(null); view = 'settings'; render(); setTimeout(() => document.getElementById('contact-reasons')?.scrollIntoView(), 300); },
+      }, 'Edit reasons') : h('span', {}),
+      h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => finish(null) }, 'Cancel'), ok))));
     dialog.addEventListener('cancel', (e) => { e.preventDefault(); finish(null); });
     document.body.append(dialog);
     dialog.showModal();
@@ -878,10 +883,10 @@ async function settingsView() {
 
   return h('div', { class: 'page' },
     h('h2', {}, 'Satisfaction, last 30 days'), csatCard(csat),
+    h('h2', { id: 'contact-reasons' }, 'Contact reasons'), reasonsCard(),
     h('h2', {}, 'Chat settings'), workspaceForm(ws),
     h('h2', {}, 'Saved replies'), repliesCard(),
     h('h2', {}, 'Labels'), labelsCard(),
-    h('h2', {}, 'Contact reasons'), reasonsCard(),
     h('h2', {}, 'Apps'), secretBox, ...appCards, newApp,
     h('h2', {}, 'Team'), invite, team, auditCard);
 }
@@ -1018,19 +1023,19 @@ function reasonsCard() {
     isAdmin ? h('td', { class: 'row end' },
       h('button', {
         onclick: async () => {
-          const name = prompt('New name for this reason', r.name)?.trim();
+          const name = prompt('Edit this reason', r.name)?.trim();
           if (!name || name === r.name) return;
           await call('PATCH', `/v1/contact-reasons/${r.id}`, { name }).catch((err) => alert(err.message));
           await refresh();
         },
-      }, 'Rename'),
+      }, 'Edit'),
       h('button', {
         onclick: async () => {
-          if (!confirm(`Remove the reason "${r.name}"? Agents can no longer choose it. Conversations already resolved with it keep it.`)) return;
+          if (!confirm(`Delete the reason "${r.name}"? Agents can no longer choose it. Conversations already resolved with it keep it.`)) return;
           await call('DELETE', `/v1/contact-reasons/${r.id}`).catch((err) => alert(err.message));
           await refresh();
         },
-      }, 'Remove')) : null));
+      }, 'Delete')) : null));
   const form = isAdmin ? h('form', {
     class: 'row',
     onsubmit: async (e: Event) => {

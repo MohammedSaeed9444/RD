@@ -7,6 +7,7 @@ import { config } from '../config';
 import { Db } from '../db/db.service';
 import { EphemeralStore } from '../common/stores';
 import { PlatformAdmin, signPlatformToken } from './platform-token';
+import { addDefaultContactReasons } from '../workspace/default-reasons';
 
 type TeamRole = 'admin' | 'agent';
 
@@ -88,6 +89,7 @@ export class PlatformService {
     await this.db.tenant(id, async (tx) => {
       await tx.query('insert into workspaces (id, name, slug) values ($1, $2, $3)', [id, name, slugify(name)]);
       await tx.query('insert into workspace_counters (workspace_id) values ($1)', [id]);
+      await addDefaultContactReasons(tx, id);
       await this.audit.log(tx, { workspaceId: id, actorUserId: op.userId, action: 'workspace.created', targetType: 'workspace', targetId: id, ip, data: { by: 'platform' } });
     });
     return { id, name };

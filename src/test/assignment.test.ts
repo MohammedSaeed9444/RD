@@ -80,7 +80,8 @@ describe('automatic distribution', () => {
     const second = await t.chat();
     assert.equal((await t.detail(first)).assigneeId, t.staff[0].id);
     assert.equal((await t.detail(second)).assigneeId, null, 'over the limit: waits');
-    const done = await req('POST', `/v1/conversations/${first}/status`, { token: t.staff[0].token, body: { to: 'resolved' } });
+    const reasonId = (await req('GET', '/v1/contact-reasons', { token: t.staff[0].token })).body[0].id;
+    const done = await req('POST', `/v1/conversations/${first}/status`, { token: t.staff[0].token, body: { to: 'resolved', reasonId } });
     assert.equal(done.status, 200, JSON.stringify(done.body));
     assert.equal((await t.detail(second)).assigneeId, t.staff[0].id);
   });

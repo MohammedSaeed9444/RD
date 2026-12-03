@@ -9,6 +9,7 @@ import { AssignmentService } from '../conversations/assignment.service';
 import { AfterCommit, Db, Tx } from '../db/db.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { AgentContext, Role, signAgentToken } from './agent-token';
+import { addDefaultContactReasons } from '../workspace/default-reasons';
 
 const rank: Record<Role, number> = { agent: 1, admin: 2, owner: 3 };
 
@@ -38,6 +39,7 @@ export class AuthService {
       await tx.query(`insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'owner')`,
         [workspaceId, userId]);
       await tx.query('insert into workspace_counters (workspace_id) values ($1)', [workspaceId]);
+      await addDefaultContactReasons(tx, workspaceId);
       await this.audit.log(tx, { workspaceId, actorUserId: userId, action: 'workspace.created', targetType: 'workspace', targetId: workspaceId, ip });
       after(() => this.sendVerification(userId, input.email));
     });

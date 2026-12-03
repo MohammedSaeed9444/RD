@@ -110,7 +110,7 @@ describe('state machine', () => {
     const session = await newCustomer('reopen-user');
     const start = await req('POST', '/v1/widget/conversations', { token: session, body: { body: 'Help', clientMessageId: 'reopen-0001' } });
     const id = start.body.conversation.id;
-    const resolved = await req('POST', `/v1/conversations/${id}/status`, { token: owner.token, body: { to: 'resolved' } });
+    const resolved = await req('POST', `/v1/conversations/${id}/status`, { token: owner.token, body: { to: 'resolved', reasonId: await firstReason(owner.token) } });
     assert.equal(resolved.body.conversation.status, 'resolved');
 
     await req('POST', `/v1/widget/conversations/${id}/messages`, { token: session, body: { body: 'Still broken', clientMessageId: 'reopen-0002' } });
@@ -163,7 +163,7 @@ describe('state machine', () => {
     const session = await newCustomer('warn-user');
     const start = await req('POST', '/v1/widget/conversations', { token: session, body: { body: 'Bug', clientMessageId: 'warn-0001' } });
     await req('POST', '/v1/tickets', { token: owner.token, body: { conversationId: start.body.conversation.id, title: 'Bug in checkout' } });
-    const res = await req('POST', `/v1/conversations/${start.body.conversation.id}/status`, { token: owner.token, body: { to: 'resolved' } });
+    const res = await req('POST', `/v1/conversations/${start.body.conversation.id}/status`, { token: owner.token, body: { to: 'resolved', reasonId: await firstReason(owner.token) } });
     assert.equal(res.status, 200);
     assert.equal(res.body.openTickets.length, 1);
   });
@@ -204,3 +204,8 @@ describe('state machine', () => {
     assert.equal(swept.tickets, 1);
   });
 });
+
+/** New workspaces start with contact reasons, and resolving a conversation needs one. */
+async function firstReason(token: string): Promise<string> {
+  return (await req('GET', '/v1/contact-reasons', { token })).body[0].id;
+}
