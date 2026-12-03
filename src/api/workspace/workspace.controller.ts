@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { Agent, AgentContext, AgentGuard, requireRole } from '../auth/agent-token';
 import { clientIp, parse, uuid } from '../common/http';
 import { businessHoursSchema } from './business-hours';
+import { DashboardService } from './dashboard.service';
 import { WorkspaceService } from './workspace.service';
 
 const shortcut = z.string().regex(/^[a-z0-9_-]{1,32}$/, 'lowercase letters, digits, - and _ only');
@@ -11,7 +12,7 @@ const shortcut = z.string().regex(/^[a-z0-9_-]{1,32}$/, 'lowercase letters, digi
 @Controller('v1')
 @UseGuards(AgentGuard)
 export class WorkspaceController {
-  constructor(private ws: WorkspaceService) {}
+  constructor(private ws: WorkspaceService, private dashboards: DashboardService) {}
 
   @Get('workspace')
   get(@Agent() agent: AgentContext) {
@@ -111,6 +112,13 @@ export class WorkspaceController {
   archiveReason(@Agent() agent: AgentContext, @Param('id') id: string) {
     requireRole(agent, 'admin');
     return this.ws.archiveReason(agent, parse(uuid, id));
+  }
+
+  // Team leader's dashboard
+  @Get('reports/dashboard')
+  dashboard(@Agent() agent: AgentContext, @Query('days') days?: string) {
+    requireRole(agent, 'admin');
+    return this.dashboards.dashboard(agent, parse(z.coerce.number().int().refine((d) => [1, 7, 30].includes(d), 'use 1, 7 or 30').default(7), days));
   }
 
   // Satisfaction report

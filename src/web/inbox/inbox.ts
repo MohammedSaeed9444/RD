@@ -21,7 +21,7 @@ function h(tag: string, props: Props = {}, ...children: Child[]): HTMLElement {
 const app = document.getElementById('app')!;
 let auth: { token: string; userId: string; role: string; name?: string } | null = JSON.parse(localStorage.getItem('inbox_auth') ?? 'null');
 let socket: Socket | null = null;
-let view: 'conversations' | 'tickets' | 'settings' = 'conversations';
+let view: 'conversations' | 'tickets' | 'dashboard' | 'settings' = 'conversations';
 let ticketFilter = '';
 let selectedConv: string | null = null;
 let selectedTicket: string | null = null;
@@ -221,6 +221,7 @@ const customerName = (c: { name?: string | null; kind?: string }) => c.name ?? (
 const ICONS = {
   logo: '<path d="M5 5h14v10H9l-4 4z"/>',
   inbox: '<path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.5 5h13L21 13v6H3v-6z"/>',
+  dashboard: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   tickets: '<path d="M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4z"/><path d="M14 7v2M14 11v2M14 15v2"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
 };
@@ -238,6 +239,7 @@ function sidebar() {
     h('div', { class: 'logo', 'aria-hidden': 'true' }, icon('logo', true)),
     nav('conversations', 'Inbox', 'inbox'),
     nav('tickets', 'Tickets', 'tickets'),
+    auth!.role !== 'agent' ? nav('dashboard', 'Dashboard', 'dashboard') : null,
     auth!.role !== 'agent' ? nav('settings', 'Settings', 'settings') : null,
     h('div', { class: 'grow' }),
     h('button', { class: 'nav', title: `${me?.name ?? ''}: sign out`, 'aria-label': 'Sign out', onclick: signOut }, avatar(me?.name, 'sm')));
@@ -269,11 +271,12 @@ async function render() {
   const scroller = document.querySelector('.thread');
   const atBottom = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
   try {
-    main = view === 'conversations' ? await conversationsView() : view === 'tickets' ? await ticketsView() : await settingsView();
+    main = view === 'conversations' ? await conversationsView() : view === 'tickets' ? await ticketsView()
+      : view === 'dashboard' ? await dashboardView() : await settingsView();
   } catch (e) {
     main = h('p', { class: 'error' }, (e as Error).message);
   }
-  const title = view === 'conversations' ? 'Team Inbox' : view === 'tickets' ? 'Tickets' : 'Settings';
+  const title = view === 'conversations' ? 'Team Inbox' : view === 'tickets' ? 'Tickets' : view === 'dashboard' ? 'Dashboard' : 'Settings';
   app.replaceChildren(sidebar(), h('div', { class: 'main' }, header(title), main));
   const thread = document.querySelector('.thread');
   if (thread && atBottom) thread.scrollTop = thread.scrollHeight;
@@ -747,6 +750,150 @@ async function ticketsView() {
 // ------------------------------------------------------------------ settings
 
 let lastSecret: { kid: string; secret: string; widgetKey?: string } | null = null;
+
+// ------------------------------------------------------------------ dashboard (admins)
+
+let dashboardDays: 1 | 7 | 30 = 7;
+let dashboardTimer: number | undefined;
+let agentSort: { key: string; desc: boolean } = { key: 'handled', desc: true };
+
+/** "45s", "3m", "1h 20m", "2d 4h". */
+function duration(sec: number | null): string {
+  if (sec === null) return '—';
+  if (sec < 60) return `${sec}s`;
+  const m = Math.round(sec / 60);
+  if (m < 60) return `${m}m`;
+  const hrs = Math.floor(m / 60);
+  if (hrs < 48) return `${hrs}h${m % 60 ? ` ${m % 60}m` : ''}`;
+  return `${Math.floor(hrs / 24)}d ${hrs % 24}h`;
+}
+
+/** Change against the previous period. For times, lower is better. */
+function delta(cur: number | null, prev: number | null, lowerIsBetter = false, unit: 'count' | 'time' | 'points' = 'count') {
+  if (cur === null || prev === null || (prev === 0 && unit !== 'points')) return h('span', { class: 'delta flat' }, 'no earlier data');
+  const diff = cur - prev;
+  if (Math.abs(diff) < 1e-9) return h('span', { class: 'delta flat' }, '— same as before');
+  const up = diff > 0;
+  const good = lowerIsBetter ? !up : up;
+  const text = unit === 'points' ? `${Math.abs(diff)} pts` : unit === 'time' ? duration(Math.abs(diff)) : `${Math.round((Math.abs(diff) / prev) * 100)}%`;
+  return h('span', { class: `delta ${good ? 'good' : 'bad'}` }, `${up ? '▲' : '▼'} ${text}`);
+}
+
+function openConversation(id: string) {
+  selectedConv = id;
+  inboxView = 'everything';
+  view = 'conversations';
+  render();
+}
+
+async function dashboardView() {
+  window.clearTimeout(dashboardTimer);
+  const d = await call<any>('GET', `/v1/reports/dashboard?days=${dashboardDays}`);
+  // Waiting times keep growing; refresh while the page is open. Chat events also redraw it.
+  dashboardTimer = window.setTimeout(() => { if (view === 'dashboard') render(); }, 30_000);
+  const periodWord = { 1: 'last 24 hours', 7: 'last 7 days', 30: 'last 30 days' }[dashboardDays];
+
+  const periods = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Period' },
+    ...([[1, '24 hours'], [7, '7 days'], [30, '30 days']] as const).map(([v, label]) => h('button', {
+      class: dashboardDays === v ? 'on' : '', 'aria-pressed': String(dashboardDays === v),
+      onclick: () => { dashboardDays = v; render(); },
+    }, label)));
+
+  // 1. Right now
+  const n = d.now;
+  const tile = (value: string, label: string, warn = false) =>
+    h('div', { class: `tile${warn ? ' warn' : ''}` }, h('div', { class: 'tile-value' }, value), h('div', { class: 'tile-label' }, label));
+  const team = h('div', { class: 'team-now' }, ...n.team.map((m: any) => h('div', { class: 'team-member' },
+    avatar(m.name, 'sm'),
+    h('div', { class: 'grow' }, h('div', { dir: 'auto' }, m.name), h('div', { class: 'meta' }, m.available ? '● Available' : '○ Away')),
+    h('div', { class: 'team-open', title: 'Open conversations assigned now' }, String(m.openNow), h('span', { class: 'meta' }, ' open')))));
+  const nowCard = h('section', { class: 'card stack' },
+    h('div', { class: 'row between' }, h('h3', {}, 'Right now'), h('span', { class: 'meta' }, `Updated ${clock(d.generatedAt)}`)),
+    h('div', { class: 'tiles' },
+      tile(String(n.open), 'open conversations'),
+      tile(String(n.unassigned), 'waiting with nobody assigned', n.unassigned > 0),
+      tile(String(n.awaitingReply), 'waiting for our reply', n.awaitingReply > 0),
+      tile(duration(n.longestWaitSeconds), 'longest wait for a reply', (n.longestWaitSeconds ?? 0) > d.attentionMinutes * 60)),
+    team);
+
+  // 2. Key numbers for the period
+  const c = d.current, p = d.previous;
+  const kpi = (value: string, label: string, change: HTMLElement, hint?: string) =>
+    h('div', { class: 'tile', title: hint ?? '' }, h('div', { class: 'tile-value' }, value), h('div', { class: 'tile-label' }, label), change);
+  const kpiCard = h('section', { class: 'card stack' },
+    h('h3', {}, `The ${periodWord}`),
+    h('div', { class: 'tiles' },
+      kpi(String(c.newConversations), 'new conversations', delta(c.newConversations, p.newConversations)),
+      kpi(String(c.resolved), 'resolved', delta(c.resolved, p.resolved)),
+      kpi(duration(c.firstResponseSeconds), 'first response (median)', delta(c.firstResponseSeconds, p.firstResponseSeconds, true, 'time'),
+        'How long customers waited for the first reply from a person. Half waited less, half waited more.'),
+      kpi(duration(c.resolutionSeconds), 'time to resolve (median)', delta(c.resolutionSeconds, p.resolutionSeconds, true, 'time'),
+        'From the first message to resolved.'),
+      kpi(c.ratings ? `${c.satisfiedPercent}%` : '—', c.ratings ? `satisfied · ${c.ratingAverage} / 5 from ${c.ratings} ratings` : 'satisfied (no ratings yet)',
+        delta(c.satisfiedPercent, p.satisfiedPercent, false, 'points'))),
+    h('p', { class: 'meta' }, 'Arrows compare with the period of the same length just before.'));
+
+  // 3. Contact reasons: one hue, bars sized by share of the period's resolved chats.
+  const total = d.reasons.reduce((sum: number, r: any) => sum + r.count, 0);
+  const max = Math.max(1, ...d.reasons.map((r: any) => r.count));
+  const reasonsCard = h('section', { class: 'card stack' },
+    h('h3', {}, 'Why customers contacted us'),
+    total ? h('div', { class: 'reason-bars' }, ...d.reasons.map((r: any) => {
+      const share = Math.round((100 * r.count) / total);
+      return h('div', { class: 'reason-bar', title: `${r.name}: ${r.count} of ${total} (${share}%). Before: ${r.previousCount}.` },
+        h('div', { class: 'reason-name', dir: 'auto' }, r.name, r.archived ? h('span', { class: 'meta' }, ' (deleted)') : null),
+        h('div', { class: 'bar-track' }, h('div', { class: 'bar-fill', style: `width:${(100 * r.count) / max}%` })),
+        h('div', { class: 'reason-num' }, `${r.count}`, h('span', { class: 'meta' }, ` · ${share}%`)),
+        h('div', { class: 'reason-delta' }, delta(r.count, r.previousCount)));
+    })) : h('p', { class: 'meta' }, `No conversations were resolved with a reason in the ${periodWord}.`));
+
+  // 4. Agents
+  const sortVal = (a: any, key: string) => (key === 'name' ? a.name.toLowerCase() : a[key] ?? (agentSort.desc ? -1 : Infinity));
+  const agents = [...d.agents].sort((a: any, b: any) => {
+    const x = sortVal(a, agentSort.key), y = sortVal(b, agentSort.key);
+    return (x < y ? -1 : x > y ? 1 : 0) * (agentSort.desc ? -1 : 1);
+  });
+  const th = (key: string, label: string, hint?: string) => h('th', {
+    class: 'sortable', title: hint ?? 'Sort', 'aria-sort': agentSort.key === key ? (agentSort.desc ? 'descending' : 'ascending') : 'none',
+    onclick: () => { agentSort = { key, desc: agentSort.key === key ? !agentSort.desc : key !== 'name' && key !== 'firstResponseSeconds' }; render(); },
+  }, label, agentSort.key === key ? (agentSort.desc ? ' ↓' : ' ↑') : '');
+  const agentsCard = h('section', { class: 'card stack' },
+    h('h3', {}, `Agents, ${periodWord}`),
+    h('div', { class: 'table-scroll' }, h('table', { class: 'agents' },
+      h('thead', {}, h('tr', {},
+        th('name', 'Agent'), th('handled', 'Chats handled', 'Conversations they replied in'), th('resolved', 'Resolved'),
+        th('firstResponseSeconds', 'First response', 'Median wait for their first reply'), th('ratingAverage', 'Rating'), th('openNow', 'Open now'))),
+      h('tbody', {}, ...agents.map((a: any) => h('tr', {},
+        h('td', {}, h('div', { class: 'row' }, avatar(a.name, 'sm'), h('span', { dir: 'auto' }, a.name),
+          h('span', { class: 'meta' }, a.available ? '● Available' : '○ Away'))),
+        h('td', { class: 'num' }, String(a.handled)),
+        h('td', { class: 'num' }, String(a.resolved)),
+        h('td', { class: 'num' }, duration(a.firstResponseSeconds)),
+        h('td', { class: 'num' }, a.ratings ? `${a.ratingAverage} (${a.ratings})` : '—'),
+        h('td', { class: 'num' }, String(a.openNow))))))));
+
+  // 5. Needs attention
+  const att = d.attention;
+  const item = (id: string, title: string, detail: string, extra: string) => h('button', { class: 'attention-item', onclick: () => openConversation(id) },
+    h('div', { class: 'row between' }, h('strong', { dir: 'auto' }, title), h('span', { class: 'meta' }, extra)),
+    h('div', { class: 'preview', dir: 'auto' }, detail));
+  const list = (heading: string, items: HTMLElement[], empty: string) => h('div', { class: 'attention-col' },
+    h('h4', {}, heading, h('span', { class: 'count' }, String(items.length))),
+    ...(items.length ? items : [h('p', { class: 'meta' }, empty)]));
+  const attentionCard = h('section', { class: 'card stack' },
+    h('h3', {}, 'Needs attention'),
+    h('div', { class: 'attention' },
+      list(`Nobody assigned for over ${d.attentionMinutes} min`,
+        att.unassigned.map((x: any) => item(x.conversationId, x.customer, x.preview ?? '', `waiting ${ago(x.since)}`)), 'All good: every chat has someone.'),
+      list(`No reply for over ${d.attentionMinutes} min`,
+        att.noReply.map((x: any) => item(x.conversationId, x.customer, x.preview ?? '', `${memberName(x.assigneeId)} · ${ago(x.since)}`)), 'All good: nobody is waiting long.'),
+      list(`Low ratings, ${periodWord}`,
+        att.lowRatings.map((x: any) => item(x.conversationId, `${'★'.repeat(x.rating)}${'☆'.repeat(5 - x.rating)} ${x.customer}`, x.comment ?? 'No comment', memberName(x.assigneeId))), 'No 1 or 2 star ratings.')));
+
+  return h('div', { class: 'page dashboard' },
+    h('div', { class: 'row between' }, h('p', { class: 'meta' }, 'How the team is doing. Only admins see this page.'), periods),
+    nowCard, attentionCard, kpiCard, reasonsCard, agentsCard);
+}
 
 async function settingsView() {
   const apps = await call<any[]>('GET', '/v1/apps');

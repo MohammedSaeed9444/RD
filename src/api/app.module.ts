@@ -24,6 +24,7 @@ import { RealtimeGateway } from './realtime/realtime.gateway';
 import { TicketsController } from './tickets/tickets.controller';
 import { TicketsService } from './tickets/tickets.service';
 import { WorkspaceController } from './workspace/workspace.controller';
+import { DashboardService } from './workspace/dashboard.service';
 import { WorkspaceService } from './workspace/workspace.service';
 
 /** Modular monolith: one deployable, with modules split by folder. */
@@ -36,7 +37,7 @@ import { WorkspaceService } from './workspace/workspace.service';
   providers: [
     Db, AuditService, MailerService, EphemeralStore, RealtimeGateway,
     AgentGuard, AuthService, AppsService, IdentityService, WidgetGuard,
-    PlatformGuard, PlatformService, AssignmentService, ConversationsService, TicketsService, SweeperService, WorkspaceService,
+    PlatformGuard, PlatformService, AssignmentService, ConversationsService, TicketsService, SweeperService, WorkspaceService, DashboardService,
   ],
 })
 export class AppModule {}
