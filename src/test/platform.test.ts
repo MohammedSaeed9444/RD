@@ -187,3 +187,21 @@ describe('accounts', () => {
     assert.equal((await P('DELETE', `/accounts/${me.userId}`)).status, 400);
   });
 });
+
+describe('naming a workspace', () => {
+  test('a platform admin renames a workspace; the team sees the new name; it is logged', async () => {
+    const ws = (await P('POST', '/workspaces', { name: 'Old name' })).body.id;
+    const inv = await P('POST', `/workspaces/${ws}/invitations`, { email: 'lead@rename.test', role: 'admin' });
+    const lead = await join(inv.body.inviteUrl, 'Lead');
+    const res = await P('PATCH', `/workspaces/${ws}`, { name: '  Mirsal Support  ' });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.name, 'Mirsal Support');
+    assert.equal((await req('GET', '/v1/workspace', { token: lead.token })).body.name, 'Mirsal Support');
+    const act = (await P('GET', `/workspaces/${ws}/activity`)).body;
+    assert.equal(act[0].action, 'workspace.renamed');
+    assert.deepEqual([act[0].data.from, act[0].data.to], ['Old name', 'Mirsal Support']);
+    assert.equal((await P('PATCH', `/workspaces/${ws}`, { name: '   ' })).status, 400);
+    // Client accounts cannot use it.
+    assert.equal((await req('PATCH', `/v1/platform/workspaces/${ws}`, { token: lead.token, body: { name: 'x' } })).status, 401);
+  });
+});

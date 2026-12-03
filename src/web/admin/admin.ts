@@ -33,6 +33,7 @@ const ICONS: Record<string, string> = {
   alert: '<path d="M1 21h22L12 2 1 21Zm12-3h-2v-2h2v2Zm0-4h-2v-4h2v4Z"/>',
   link: '<path d="M10.6 13.4a1 1 0 0 1 0-1.4l3-3a3 3 0 0 1 4.2 4.2l-2 2-1.4-1.4 2-2a1 1 0 0 0-1.4-1.4l-3 3a1 1 0 0 1-1.4 0ZM13.4 10.6a1 1 0 0 1 0 1.4l-3 3a3 3 0 0 1-4.2-4.2l2-2 1.4 1.4-2 2a1 1 0 1 0 1.4 1.4l3-3a1 1 0 0 1 1.4 0Z"/>',
   accounts: '<path d="M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4Zm0 2c-3.3 0-8 1.7-8 5v1h16v-1c0-3.3-4.7-5-8-5Z"/>',
+  edit: '<path d="M4 17.2V20h2.8l8.3-8.3-2.8-2.8L4 17.2Zm13.7-7.5a1 1 0 0 0 0-1.4l-2-2a1 1 0 0 0-1.4 0l-1.5 1.5 2.8 2.8 2.1-1.9Z"/>',
   back: '<path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20v-2Z"/>',
 };
 function icon(name: string, cls = 'ico') {
@@ -195,6 +196,59 @@ function newWorkspaceModal() {
     h('button', { class: 'primary', type: 'submit' }, 'Create workspace'))));
 }
 
+function renameModal(w: Workspace) {
+  const name = h('input', { name: 'name', required: true, maxLength: 200, value: w.name, autocomplete: 'off', dir: 'auto' }) as HTMLInputElement;
+  const close = overlay('modal', h('form', {
+    class: 'modal-body',
+    onsubmit: async (e: Event) => {
+      e.preventDefault();
+      try {
+        await call('PATCH', `/v1/platform/workspaces/${w.id}`, { name: name.value });
+        close();
+        toast('Workspace renamed.');
+        await refreshData();
+      } catch (err) { fail(err); }
+    },
+  },
+  h('h3', {}, 'Rename workspace'),
+  h('p', { class: 'muted' }, 'The company name shown here and to its team. Chats, team and settings stay as they are.'),
+  h('label', { class: 'field' }, h('span', {}, 'Company name'), name),
+  h('div', { class: 'modal-actions' },
+    h('button', { type: 'button', onclick: () => close() }, 'Cancel'),
+    h('button', { class: 'primary', type: 'submit' }, 'Save'))));
+  name.select();
+}
+
+/** Reads one or many addresses: one per line, or separated by commas, semicolons or spaces. */
+function parseEmails(text: string) {
+  const all = text.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  for (const e of all) {
+    const key = e.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) ? valid : invalid).push(e);
+  }
+  return { valid, invalid };
+}
+
+function copyButton(text: string, label = 'Copy link') {
+  const btn = h('button', {
+    type: 'button', class: 'primary',
+    onclick: async () => {
+      try { await navigator.clipboard.writeText(text); } catch {
+        const t = h('textarea', { value: text }) as HTMLTextAreaElement;
+        document.body.append(t); t.select(); document.execCommand('copy'); t.remove();
+      }
+      btn.replaceChildren('Copied ✓');
+      setTimeout(() => btn.replaceChildren(icon('link', 'ico sm'), label), 2000);
+    },
+  }, icon('link', 'ico sm'), label);
+  return btn;
+}
+
 function addMemberDrawer(wsId: string, defaultRole: 'admin' | 'agent' = 'agent') {
   const ws = workspaces.find((w) => w.id === wsId);
   const body = h('div', { class: 'drawer-body' });
@@ -203,54 +257,78 @@ function addMemberDrawer(wsId: string, defaultRole: 'admin' | 'agent' = 'agent')
     h('span', {}, h('strong', {}, title), h('span', { class: 'muted' }, text)));
 
   const showForm = () => {
-    const email = h('input', { type: 'email', name: 'email', required: true, placeholder: 'name@company.com', autocomplete: 'off' }) as HTMLInputElement;
+    const emails = h('textarea', {
+      name: 'emails', required: true, rows: 4, autocomplete: 'off', spellcheck: false,
+      placeholder: 'sara@mirsal.com\nali@mirsal.com\nnoor@mirsal.com',
+    }) as HTMLTextAreaElement;
+    const counter = h('span', { class: 'muted small' }, 'One address per line, or separated by commas. Up to 50 at once.');
+    emails.addEventListener('input', () => {
+      const { valid, invalid } = parseEmails(emails.value);
+      counter.textContent = !valid.length && !invalid.length ? 'One address per line, or separated by commas. Up to 50 at once.'
+        : `${valid.length} ${valid.length === 1 ? 'person' : 'people'}${invalid.length ? ` · ${invalid.length} not a valid email: ${invalid.slice(0, 3).join(', ')}` : ''}`;
+      counter.className = invalid.length ? 'small error-text' : 'muted small';
+    });
+    const submit = h('button', { class: 'primary', type: 'submit' }, 'Create invitations') as HTMLButtonElement;
     const form = h('form', {
       class: 'stack-lg',
       onsubmit: async (e: Event) => {
         e.preventDefault();
         const role = (new FormData(form as HTMLFormElement).get('role') as string) ?? 'agent';
-        try {
-          const res = await call<{ inviteUrl: string }>('POST', `/v1/platform/workspaces/${wsId}/invitations`, { email: email.value, role });
-          showLink(email.value, role, res.inviteUrl);
-          void refreshData();
-        } catch (err) { fail(err); }
+        const { valid, invalid } = parseEmails(emails.value);
+        if (invalid.length) return toast(`Fix these first: ${invalid.join(', ')}`, 'error');
+        if (!valid.length) return;
+        if (valid.length > 50) return toast('At most 50 people at once.', 'error');
+        submit.disabled = true;
+        const results: Array<{ email: string; url?: string; error?: string }> = [];
+        for (const [i, email] of valid.entries()) {
+          submit.textContent = `Creating ${i + 1} of ${valid.length}…`;
+          try {
+            const res = await call<{ inviteUrl: string }>('POST', `/v1/platform/workspaces/${wsId}/invitations`, { email, role });
+            results.push({ email, url: res.inviteUrl });
+          } catch (err) { results.push({ email, error: (err as Error).message }); }
+        }
+        showLinks(role, results);
+        void refreshData();
       },
     },
-    h('label', { class: 'field' }, h('span', {}, 'Email address'), email),
-    h('fieldset', { class: 'field' }, h('legend', {}, 'Role'),
+    h('label', { class: 'field' }, h('span', {}, 'Email addresses'), emails, counter),
+    h('fieldset', { class: 'field' }, h('legend', {}, 'Role for everyone in this list'),
       roleCard('admin', 'Admin (team leader)', 'Answers chats, moves chats between agents, invites agents and changes the chat settings.'),
       roleCard('agent', 'Agent', 'Answers the chats given to them and takes unassigned ones.')),
-    h('div', { class: 'drawer-actions' }, h('button', { class: 'primary', type: 'submit' }, 'Create invitation')));
+    h('div', { class: 'drawer-actions' }, submit));
     body.replaceChildren(form);
-    email.focus();
+    emails.focus();
   };
 
-  const showLink = (email: string, role: string, url: string) => {
-    const input = h('input', { type: 'text', readOnly: true, value: url, 'aria-label': 'Invitation link', onfocus: (ev: Event) => (ev.target as HTMLInputElement).select() }) as HTMLInputElement;
-    const copy = h('button', {
-      class: 'primary',
-      onclick: async () => {
-        try { await navigator.clipboard.writeText(url); } catch { input.select(); document.execCommand('copy'); }
-        copy.replaceChildren('Copied ✓');
-        setTimeout(() => copy.replaceChildren(icon('link', 'ico sm'), 'Copy link'), 2000);
-      },
-    }, icon('link', 'ico sm'), 'Copy link');
+  const showLinks = (role: string, results: Array<{ email: string; url?: string; error?: string }>) => {
+    const ok = results.filter((r) => r.url);
+    const failed = results.filter((r) => r.error);
+    const allText = ok.map((r) => `${r.email}: ${r.url}`).join('\n');
     body.replaceChildren(h('div', { class: 'stack-lg' },
-      h('div', { class: 'success' }, h('strong', {}, 'Invitation ready'), h('span', {}, `${email} · ${roleLabel(role)}`)),
-      h('div', { class: 'linkbox' }, input, copy),
-      h('ol', { class: 'steps' },
-        h('li', {}, 'Send this link privately, for example by WhatsApp.'),
+      ok.length ? h('div', { class: 'success' },
+        h('strong', {}, ok.length === 1 ? 'Invitation ready' : `${ok.length} invitations ready`),
+        h('span', {}, `${roleLabel(role)}${ok.length === 1 ? ` · ${ok[0].email}` : ''}`)) : null,
+      failed.length ? h('div', { class: 'error' }, h('strong', {}, `${failed.length} not created`),
+        ...failed.map((r) => h('div', { class: 'small' }, `${r.email}: ${r.error}`))) : null,
+      ok.length ? h('ul', { class: 'invite-list' }, ...ok.map((r) => h('li', {},
+        h('div', { class: 'who' }, avatar(r.email, 'sm'), h('strong', {}, r.email)),
+        h('div', { class: 'linkbox' },
+          h('input', { type: 'text', readOnly: true, value: r.url!, 'aria-label': `Invitation link for ${r.email}`, onfocus: (ev: Event) => (ev.target as HTMLInputElement).select() }),
+          copyButton(r.url!))))) : null,
+      ok.length > 1 ? h('div', { class: 'row' }, copyButton(allText, 'Copy all links'), h('span', { class: 'muted small' }, 'Copies every email with its link, one per line.')) : null,
+      ok.length ? h('ol', { class: 'steps' },
+        h('li', {}, 'Send each person their own link privately, for example by WhatsApp.'),
         h('li', {}, 'They open it and choose their own name and password.'),
-        h('li', {}, 'They appear in the team list straight away.')),
-      h('p', { class: 'muted small' }, 'The link works only for this email and expires in 7 days. It is shown only now; if it gets lost, invite the same email again.'),
+        h('li', {}, 'They appear in the team list straight away.')) : null,
+      ok.length ? h('p', { class: 'muted small' }, 'Each link works only for its email and expires in 7 days. Links are shown only now; if one gets lost, invite that email again.') : null,
       h('div', { class: 'drawer-actions' },
         h('button', { onclick: () => close() }, 'Done'),
-        h('button', { class: 'primary', onclick: showForm }, icon('plus', 'ico sm'), 'Add another'))));
+        h('button', { class: 'primary', onclick: showForm }, icon('plus', 'ico sm'), 'Add more'))));
   };
 
   const close = overlay('drawer', h('div', { class: 'drawer' },
     h('header', { class: 'drawer-head' },
-      h('div', {}, h('h3', {}, 'Add team member'), h('p', { class: 'muted small', dir: 'auto' }, ws?.name ?? '')),
+      h('div', {}, h('h3', {}, 'Add team members'), h('p', { class: 'muted small', dir: 'auto' }, ws?.name ?? '')),
       h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: () => close() }, icon('close'))),
     body));
   showForm();
@@ -454,8 +532,11 @@ function workspacePage(id: string, tab: 'team' | 'invitations' | 'activity') {
     h('a', { class: 'crumb', href: '#/workspaces' }, icon('back', 'ico sm'), 'Client workspaces'),
     h('header', { class: 'ws-head' },
       avatar(w.name, 'lg', true),
-      h('div', { class: 'grow' }, h('h1', { dir: 'auto' }, w.name), h('p', { class: 'muted' }, `Client since ${date(w.createdAt)} · last message ${ago(w.lastMessageAt).toLowerCase()}`)),
-      h('button', { class: 'primary', onclick: () => addMemberDrawer(id) }, icon('plus', 'ico sm'), 'Add team member')),
+      h('div', { class: 'grow' },
+        h('div', { class: 'title-row' }, h('h1', { dir: 'auto' }, w.name),
+          h('button', { class: 'icon-btn', title: 'Rename workspace', 'aria-label': 'Rename workspace', onclick: () => renameModal(w) }, icon('edit', 'ico sm'))),
+        h('p', { class: 'muted' }, `Client since ${date(w.createdAt)} · last message ${ago(w.lastMessageAt).toLowerCase()}`)),
+      h('button', { class: 'primary', onclick: () => addMemberDrawer(id) }, icon('plus', 'ico sm'), 'Add team members')),
     h('div', { class: 'minis' },
       stat(w.admins, w.admins === 1 ? 'Admin' : 'Admins'),
       stat(w.agents, w.agents === 1 ? 'Agent' : 'Agents'),
@@ -550,7 +631,7 @@ function invitationsTab(wsId: string) {
   if (!list.length) {
     return h('section', { class: 'card' }, h('div', { class: 'empty' }, icon('link', 'ico lg'), h('strong', {}, 'No pending invitations'),
       h('span', { class: 'muted' }, 'Everyone you invited has joined.'),
-      h('button', { class: 'primary', onclick: () => addMemberDrawer(wsId) }, icon('plus', 'ico sm'), 'Add team member')));
+      h('button', { class: 'primary', onclick: () => addMemberDrawer(wsId) }, icon('plus', 'ico sm'), 'Add team members')));
   }
   return h('section', { class: 'card' }, h('div', { class: 'table-wrap' }, h('table', { class: 'tbl' },
     h('thead', {}, h('tr', {}, ...['Email', 'Role', 'Invited', 'Expires', ''].map((t) => h('th', {}, t)))),
@@ -587,6 +668,7 @@ function activityText(a: Activity): string {
     case 'member.role_changed': return `${who} changed ${target} from ${roleLabel(a.data.from ?? '')} to ${roleLabel(a.data.to ?? '')}`;
     case 'account.deleted': return `${who} deleted the account of ${a.data.name ?? a.data.email} (${a.data.email})`;
     case 'invitation.revoked': return `${who} cancelled the invitation for ${a.data.email}`;
+    case 'workspace.renamed': return `${who} renamed the workspace from "${a.data.from}" to "${a.data.to}"`;
     case 'workspace.settings_updated': return `${who} changed the chat settings`;
     case 'app.created': return `${who} connected a new app`;
     case 'app.updated': return `${who} changed an app's settings`;

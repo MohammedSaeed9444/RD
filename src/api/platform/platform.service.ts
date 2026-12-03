@@ -93,6 +93,18 @@ export class PlatformService {
     return { id, name };
   }
 
+  /** The name the client's team sees in its inbox and that RD uses to tell clients apart. */
+  async renameWorkspace(op: PlatformAdmin, workspaceId: string, name: string, ip: string | null) {
+    return this.db.tenant(workspaceId, async (tx) => {
+      const before = (await tx.query('select name from workspaces for update')).rows[0];
+      if (!before) fail(404, 'not_found');
+      if (before.name === name) return { id: workspaceId, name };
+      await tx.query('update workspaces set name = $1, updated_at = now()', [name]);
+      await this.audit.log(tx, { workspaceId, actorUserId: op.userId, action: 'workspace.renamed', targetType: 'workspace', targetId: workspaceId, ip, data: { from: before.name, to: name, by: 'platform' } });
+      return { id: workspaceId, name };
+    });
+  }
+
   async team(workspaceId: string) {
     return this.db.tenant(workspaceId, async (tx) => {
       const ws = (await tx.query('select id, name, created_at from workspaces')).rows[0];

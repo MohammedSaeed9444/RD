@@ -224,3 +224,13 @@ button.danger-fill:hover { background: #b91c1c; border-color: #b91c1c; }
 .chip.dark { background: var(--nav); color: #fff; margin-left: 8px; font-size: 10.5px; }
 .chip.grey { margin-left: 8px; font-size: 10.5px; }
 .who strong .chip { vertical-align: 1px; }
+
+/* Rename and multi-email invites */
+.title-row { display: flex; align-items: center; gap: 4px; }
+.title-row .icon-btn { width: 30px; height: 30px; }
+.field textarea { padding: 9px 12px; resize: vertical; min-height: 96px; font-family: inherit; line-height: 1.6; }
+.error-text { color: var(--red); }
+.error { display: flex; flex-direction: column; gap: 2px; }
+.invite-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.invite-list li { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.invite-list .who { gap: 8px; }

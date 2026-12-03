@@ -48,6 +48,13 @@ export class PlatformController {
     return this.platform.createWorkspace(op, name, clientIp(req));
   }
 
+  @Patch('workspaces/:id')
+  @UseGuards(PlatformGuard)
+  renameWorkspace(@Operator() op: PlatformAdmin, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    const { name } = parse(z.object({ name: z.string().trim().min(1).max(200) }), body);
+    return this.platform.renameWorkspace(op, parse(uuid, id), name, clientIp(req));
+  }
+
   @Get('workspaces/:id/team')
   @UseGuards(PlatformGuard)
   team(@Param('id') id: string) {
