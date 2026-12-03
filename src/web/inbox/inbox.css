@@ -197,3 +197,12 @@ pre { background: var(--soft); border: 1px solid var(--line); padding: 10px; bor
 .invite-link p { margin: 0; }
 .invite-link .row input { flex: 1; min-width: 220px; font-family: ui-monospace, monospace; font-size: 12px; background: #fff; }
 .invite-link .muted { color: #475569; font-size: 12px; }
+
+/* Contact reason picker shown on Resolve */
+.reason-dialog { border: 0; border-radius: 12px; padding: 20px; width: min(420px, calc(100vw - 32px)); box-shadow: 0 20px 50px rgba(16, 24, 40, .25); }
+.reason-dialog::backdrop { background: rgba(17, 24, 39, .45); }
+.reason-dialog h3 { margin: 0; }
+.reason-list { display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; margin: 6px 0; }
+.reason-option { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
+.reason-option:hover { background: var(--hover); }
+.reason-option:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }

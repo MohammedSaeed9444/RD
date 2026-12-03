@@ -18,6 +18,7 @@ export function toConversation(r: any) {
     customerId: r.customer_id,
     status: r.status,
     assigneeId: r.assignee_id,
+    contactReasonId: r.contact_reason_id ?? null,
     subject: r.subject,
     lastMessageAt: r.last_message_at,
     previousConversationId: r.previous_conversation_id,

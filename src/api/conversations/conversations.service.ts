@@ -72,7 +72,8 @@ export class ConversationsService {
   }
 
   /** Race-safe status change: only applies if the status is still `from`. */
-  async transition(tx: Tx, after: AfterCommit, workspaceId: string, conv: any, to: ConversationStatus, actor: Actor, actorUserId?: string) {
+  async transition(tx: Tx, after: AfterCommit, workspaceId: string, conv: any, to: ConversationStatus, actor: Actor, actorUserId?: string,
+    data?: Record<string, unknown>) {
     const from = conv.status as ConversationStatus;
     if (!canMove(conversationMoves, from, to, actor)) fail(409, 'transition_not_allowed');
     const updated = (await tx.query(
@@ -85,9 +86,9 @@ export class ConversationsService {
       [conv.id, from, to])).rows[0];
     if (!updated) fail(409, 'status_changed');
     await tx.query(
-      `insert into conversation_events (id, workspace_id, conversation_id, actor_type, actor_user_id, from_status, to_status)
-       values ($1, $2, $3, $4, $5, $6, $7)`,
-      [uuidv7(), workspaceId, conv.id, actor, actorUserId ?? null, from, to]);
+      `insert into conversation_events (id, workspace_id, conversation_id, actor_type, actor_user_id, from_status, to_status, data)
+       values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [uuidv7(), workspaceId, conv.id, actor, actorUserId ?? null, from, to, JSON.stringify(data ?? {})]);
     const out = toConversation(updated);
     after(() => this.realtime.conversationUpdated(workspaceId, updated.customer_id, out));
     return updated;
@@ -284,6 +285,9 @@ export class ConversationsService {
         'select l.id, l.name, l.color from conversation_labels cl join labels l on l.id = cl.label_id where cl.conversation_id = $1 order by l.name', [id]);
       const csat = await tx.query('select rating, comment, created_at from csat_responses where conversation_id = $1', [id]);
       const app = await tx.query('select name, platform from apps where id = $1', [conv.app_id]);
+      const reason = conv.contact_reason_id
+        ? (await tx.query('select id, name from contact_reasons where id = $1', [conv.contact_reason_id])).rows[0] ?? null
+        : null;
       const events = await tx.query(
         `select kind, actor_type, actor_user_id, from_status, to_status, data, created_at
          from conversation_events where conversation_id = $1 order by created_at`, [id]);
@@ -294,7 +298,7 @@ export class ConversationsService {
       return {
         ...toConversation(conv), customer: customer.rows[0], messages: messages.rows.map(toMessage),
         tickets: tickets.rows, labels: labels.rows, csat: csat.rows[0] ?? null,
-        app: app.rows[0],
+        app: app.rows[0], contactReason: reason,
         events: events.rows.map((e) => ({
           kind: e.kind, actorType: e.actor_type, actorUserId: e.actor_user_id,
           fromStatus: e.from_status, toStatus: e.to_status, data: e.data, createdAt: e.created_at,
@@ -327,10 +331,24 @@ export class ConversationsService {
     return result;
   }
 
-  async changeStatus(agent: AgentContext, id: string, to: ConversationStatus) {
+  async changeStatus(agent: AgentContext, id: string, to: ConversationStatus, reasonId?: string) {
     return this.db.tenant(agent.workspaceId, async (tx, after) => {
       const conv = await this.lockConversation(tx, id);
-      const updated = await this.transition(tx, after, agent.workspaceId, conv, to, 'agent', agent.userId);
+      // Once the workspace has contact reasons, resolving needs one of them.
+      let reason: { id: string; name: string } | null = null;
+      if (to === 'resolved') {
+        if (reasonId) {
+          reason = (await tx.query('select id, name from contact_reasons where id = $1 and archived_at is null', [reasonId])).rows[0] ?? null;
+          if (!reason) fail(400, 'unknown_reason');
+        } else if ((await tx.query('select 1 from contact_reasons where archived_at is null limit 1')).rowCount) {
+          fail(400, 'reason_required');
+        }
+      } else if (reasonId) {
+        fail(400, 'reason_only_when_resolving');
+      }
+      if (reason) await tx.query('update conversations set contact_reason_id = $2 where id = $1', [id, reason.id]);
+      const updated = await this.transition(tx, after, agent.workspaceId, conv, to, 'agent', agent.userId,
+        reason ? { reasonId: reason.id, reason: reason.name } : undefined);
       // Leaving "open" frees a slot for whoever had it; reopening may need an assignee.
       await this.assignment.fillQueue(tx, after, agent.workspaceId);
       // Resolving with unresolved tickets is allowed, with a warning listing them.

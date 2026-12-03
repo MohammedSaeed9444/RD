@@ -27,6 +27,7 @@ let selectedConv: string | null = null;
 let selectedTicket: string | null = null;
 let members: Array<{ id: string; name: string; email: string; role: string; is_available: boolean }> = [];
 let labels: Array<{ id: string; name: string; color: string }> = [];
+let reasons: Array<{ id: string; name: string; usedLast30Days: number }> = [];
 let replies: Array<{ id: string; title: string; shortcut: string; body: string; createdBy: string }> = [];
 /** Unsent reply text per conversation, so live updates never wipe a draft. */
 const drafts = new Map<string, string>();
@@ -123,10 +124,11 @@ async function loadLookups() {
     auth.role = me.role;
     localStorage.setItem('inbox_auth', JSON.stringify(auth));
   }
-  [members, labels, replies] = await Promise.all([
+  [members, labels, replies, reasons] = await Promise.all([
     call('GET', '/v1/members').catch(() => []),
     call('GET', '/v1/labels').catch(() => []),
     call('GET', '/v1/canned-responses').catch(() => []),
+    call('GET', '/v1/contact-reasons').catch(() => []),
   ]);
 }
 
@@ -362,7 +364,57 @@ function activityText(e: any, customer: string): string {
   if (e.actorType === 'timer') {
     return e.toStatus === 'resolved' ? 'Resolved automatically: no reply from the customer' : 'Closed automatically after the reopen window';
   }
-  return `${STATUS_WORDS[e.toStatus] ? `${e.toStatus === 'resolved' ? 'Resolved' : `Conversation ${STATUS_WORDS[e.toStatus]}`}` : e.toStatus} by ${who}`;
+  const text = `${STATUS_WORDS[e.toStatus] ? `${e.toStatus === 'resolved' ? 'Resolved' : `Conversation ${STATUS_WORDS[e.toStatus]}`}` : e.toStatus} by ${who}`;
+  return e.data?.reason ? `${text} · Reason: ${e.data.reason}` : text;
+}
+
+/**
+ * Asks why the customer got in touch. Resolves with the chosen reason's id,
+ * undefined when the workspace has no reasons (nothing to ask), or null if cancelled.
+ */
+async function pickContactReason(): Promise<string | undefined | null> {
+  await loadLookups().catch(() => {});
+  if (!reasons.length) return undefined;
+  return new Promise((done) => {
+    let chosen: string | null = null;
+    const dialog = h('dialog', { class: 'reason-dialog', 'aria-labelledby': 'reason-title' }) as HTMLDialogElement;
+    const ok = h('button', { class: 'primary', type: 'submit', disabled: true }, 'Resolve') as HTMLButtonElement;
+    const list = h('div', { class: 'reason-list', role: 'radiogroup', 'aria-label': 'Contact reason' });
+    const draw = (q: string) => {
+      const shown = reasons.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase()));
+      list.replaceChildren(...(shown.length ? shown.map((r) => h('label', { class: 'reason-option' },
+        h('input', {
+          type: 'radio', name: 'reason', value: r.id, checked: r.id === chosen,
+          onchange: () => { chosen = r.id; ok.disabled = false; },
+        }),
+        h('span', { dir: 'auto' }, r.name))) : [h('p', { class: 'meta' }, 'No reason matches.')]));
+    };
+    const search = reasons.length > 6 ? h('input', {
+      type: 'search', placeholder: 'Search reasons', 'aria-label': 'Search reasons',
+      oninput: (e: Event) => draw((e.target as HTMLInputElement).value),
+    }) : null;
+    draw('');
+    const finish = (value: string | null) => { dialog.close(); dialog.remove(); done(value); };
+    dialog.append(h('form', {
+      class: 'stack', method: 'dialog',
+      onsubmit: (e: Event) => { e.preventDefault(); if (chosen) finish(chosen); },
+    },
+    h('h3', { id: 'reason-title' }, 'Why did the customer contact us?'),
+    h('p', { class: 'meta' }, 'Choose a reason to resolve this conversation.'),
+    search, list,
+    h('div', { class: 'row end' }, h('button', { type: 'button', onclick: () => finish(null) }, 'Cancel'), ok)));
+    dialog.addEventListener('cancel', (e) => { e.preventDefault(); finish(null); });
+    document.body.append(dialog);
+    dialog.showModal();
+    (search ?? list.querySelector('input'))?.focus();
+  });
+}
+
+/** Resolves a conversation, asking for the contact reason first when the workspace uses them. */
+async function resolveConversation(id: string) {
+  const reasonId = await pickContactReason();
+  if (reasonId === null) return null;
+  return call('POST', `/v1/conversations/${id}/status`, reasonId ? { to: 'resolved', reasonId } : { to: 'resolved' });
 }
 
 async function conversationDetail(id: string) {
@@ -370,7 +422,8 @@ async function conversationDetail(id: string) {
   const custName = customerName(c.customer);
   const setStatus = async (to: string) => {
     try {
-      const res = await call('POST', `/v1/conversations/${id}/status`, { to });
+      const res = to === 'resolved' ? await resolveConversation(id) : await call('POST', `/v1/conversations/${id}/status`, { to });
+      if (!res) return;
       if (res.openTickets?.length) {
         alert(`Resolved. These tickets are still open:\n${res.openTickets.map((t: any) => `#${t.number} ${t.title} (${t.status})`).join('\n')}`);
       }
@@ -587,6 +640,7 @@ function contactPanel(c: any, id: string) {
       }, h('option', { value: '' }, '+ Add label'),
       ...labels.filter((l) => !c.labels.some((x: any) => x.id === l.id)).map((l) => h('option', { value: l.id }, l.name))) : null,
       !labels.length ? h('div', { class: 'meta' }, 'Admins can create labels in Settings.') : null),
+    c.contactReason ? panel('Contact reason', h('div', { dir: 'auto' }, c.contactReason.name)) : null,
     c.csat ? panel('Rating', stars(c.csat.rating), c.csat.comment ? h('p', { dir: 'auto' }, c.csat.comment) : null) : null,
     panel('Tickets', ...c.tickets.map((t: any) => ticketRow(t)), newTicketForm(id)),
     c.previousConversations.length ? panel('Previous conversations',
@@ -616,7 +670,7 @@ function ticketStatusControl(t: any) {
         if (res.promptResolveConversation && t.conversationId !== undefined) {
           const convId = res.ticket.conversationId;
           if (confirm('That was the last open ticket. Resolve the conversation too?')) {
-            await call('POST', `/v1/conversations/${convId}/status`, { to: 'resolved' });
+            await resolveConversation(convId);
           }
         }
         if (res.canNotifyCustomer) {
@@ -817,13 +871,17 @@ async function settingsView() {
     h('table', {}, ...audit.slice(0, 50).map((a) => h('tr', {}, h('td', {}, when(a.created_at)), h('td', {}, a.action),
       h('td', {}, a.actor_user_id ? memberName(a.actor_user_id) : 'System'), h('td', {}, h('code', {}, JSON.stringify(a.data)))))));
 
-  const [ws, csat] = await Promise.all([call('GET', '/v1/workspace'), call('GET', '/v1/reports/csat?days=30')]);
+  const [ws, csat, freshReasons] = await Promise.all([
+    call('GET', '/v1/workspace'), call('GET', '/v1/reports/csat?days=30'), call('GET', '/v1/contact-reasons').catch(() => reasons),
+  ]);
+  reasons = freshReasons;
 
   return h('div', { class: 'page' },
     h('h2', {}, 'Satisfaction, last 30 days'), csatCard(csat),
     h('h2', {}, 'Chat settings'), workspaceForm(ws),
     h('h2', {}, 'Saved replies'), repliesCard(),
     h('h2', {}, 'Labels'), labelsCard(),
+    h('h2', {}, 'Contact reasons'), reasonsCard(),
     h('h2', {}, 'Apps'), secretBox, ...appCards, newApp,
     h('h2', {}, 'Team'), invite, team, auditCard);
 }
@@ -949,6 +1007,46 @@ function labelsCard() {
   h('select', { name: 'color', 'aria-label': 'Colour' }, ...['gray', 'blue', 'green', 'yellow', 'orange', 'red', 'purple'].map((c) => h('option', { value: c }, c))),
   h('button', { type: 'submit' }, 'Add label'));
   return h('div', { class: 'card stack' }, labels.length ? chips : h('p', { class: 'meta' }, 'No labels yet.'), form);
+}
+
+function reasonsCard() {
+  const isAdmin = auth!.role !== 'agent';
+  const refresh = async () => { await loadLookups(); render(); };
+  const rows = reasons.map((r) => h('tr', {},
+    h('td', { dir: 'auto' }, r.name),
+    h('td', { class: 'meta' }, `${r.usedLast30Days} in the last 30 days`),
+    isAdmin ? h('td', { class: 'row end' },
+      h('button', {
+        onclick: async () => {
+          const name = prompt('New name for this reason', r.name)?.trim();
+          if (!name || name === r.name) return;
+          await call('PATCH', `/v1/contact-reasons/${r.id}`, { name }).catch((err) => alert(err.message));
+          await refresh();
+        },
+      }, 'Rename'),
+      h('button', {
+        onclick: async () => {
+          if (!confirm(`Remove the reason "${r.name}"? Agents can no longer choose it. Conversations already resolved with it keep it.`)) return;
+          await call('DELETE', `/v1/contact-reasons/${r.id}`).catch((err) => alert(err.message));
+          await refresh();
+        },
+      }, 'Remove')) : null));
+  const form = isAdmin ? h('form', {
+    class: 'row',
+    onsubmit: async (e: Event) => {
+      e.preventDefault();
+      const d = Object.fromEntries(new FormData(e.target as HTMLFormElement));
+      try { await call('POST', '/v1/contact-reasons', d); await refresh(); } catch (err) { alert((err as Error).message); }
+    },
+  },
+  h('input', { name: 'name', placeholder: 'Reason, e.g. Payment problem', required: true, maxLength: 100, 'aria-label': 'Reason name', dir: 'auto' }),
+  h('button', { type: 'submit' }, 'Add reason')) : null;
+  return h('div', { class: 'card stack' },
+    h('p', { class: 'meta' }, reasons.length
+      ? 'When an agent resolves a conversation, they must choose one of these reasons.'
+      : 'No reasons yet. Once you add some, agents must choose one when they resolve a conversation.'),
+    reasons.length ? h('table', {}, ...rows) : null,
+    form);
 }
 
 void boot();

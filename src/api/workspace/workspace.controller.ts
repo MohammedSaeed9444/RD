@@ -89,6 +89,30 @@ export class WorkspaceController {
     return this.ws.setConversationLabel(agent, parse(uuid, id), parse(uuid, labelId), false);
   }
 
+  // Contact reasons: everyone reads the list (to resolve); admins change it.
+  @Get('contact-reasons')
+  reasons(@Agent() agent: AgentContext) {
+    return this.ws.listReasons(agent);
+  }
+
+  @Post('contact-reasons')
+  createReason(@Agent() agent: AgentContext, @Body() body: unknown) {
+    requireRole(agent, 'admin');
+    return this.ws.createReason(agent, parse(z.object({ name: z.string().trim().min(1).max(100) }), body).name);
+  }
+
+  @Patch('contact-reasons/:id')
+  renameReason(@Agent() agent: AgentContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRole(agent, 'admin');
+    return this.ws.renameReason(agent, parse(uuid, id), parse(z.object({ name: z.string().trim().min(1).max(100) }), body).name);
+  }
+
+  @Delete('contact-reasons/:id')
+  archiveReason(@Agent() agent: AgentContext, @Param('id') id: string) {
+    requireRole(agent, 'admin');
+    return this.ws.archiveReason(agent, parse(uuid, id));
+  }
+
   // Satisfaction report
   @Get('reports/csat')
   csat(@Agent() agent: AgentContext, @Query('days') days?: string) {

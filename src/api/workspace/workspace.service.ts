@@ -173,6 +173,47 @@ export class WorkspaceService {
     });
   }
 
+  // ------------------------------------------------------------------ contact reasons
+
+  /** Active reasons, with how many conversations were resolved with each in the last 30 days. */
+  listReasons(agent: AgentContext) {
+    return this.db.tenant(agent.workspaceId, async (tx) => (await tx.query(
+      `select r.id, r.name,
+              (select count(*)::int from conversations c
+                where c.contact_reason_id = r.id and c.resolved_at > now() - interval '30 days') as used_last_30_days
+       from contact_reasons r where r.archived_at is null order by lower(r.name)`)).rows
+      .map((r) => ({ id: r.id, name: r.name, usedLast30Days: r.used_last_30_days })));
+  }
+
+  createReason(agent: AgentContext, name: string) {
+    return this.db.tenant(agent.workspaceId, async (tx) => {
+      const dup = await tx.query('select 1 from contact_reasons where archived_at is null and lower(name) = lower($1)', [name]);
+      if (dup.rowCount) fail(409, 'reason_exists');
+      const r = (await tx.query('insert into contact_reasons (id, workspace_id, name) values ($1, $2, $3) returning id, name',
+        [uuidv7(), agent.workspaceId, name])).rows[0];
+      return { ...r, usedLast30Days: 0 };
+    });
+  }
+
+  renameReason(agent: AgentContext, id: string, name: string) {
+    return this.db.tenant(agent.workspaceId, async (tx) => {
+      const dup = await tx.query('select 1 from contact_reasons where archived_at is null and lower(name) = lower($1) and id <> $2', [name, id]);
+      if (dup.rowCount) fail(409, 'reason_exists');
+      const r = (await tx.query('update contact_reasons set name = $2 where id = $1 and archived_at is null returning id, name', [id, name])).rows[0];
+      if (!r) fail(404, 'not_found');
+      return r;
+    });
+  }
+
+  /** Archived, not deleted: conversations resolved with it keep their reason. */
+  archiveReason(agent: AgentContext, id: string) {
+    return this.db.tenant(agent.workspaceId, async (tx) => {
+      const { rowCount } = await tx.query('update contact_reasons set archived_at = now() where id = $1 and archived_at is null', [id]);
+      if (!rowCount) fail(404, 'not_found');
+      return { removed: id };
+    });
+  }
+
   // ------------------------------------------------------------------ satisfaction report
 
   csatSummary(agent: AgentContext, days: number) {

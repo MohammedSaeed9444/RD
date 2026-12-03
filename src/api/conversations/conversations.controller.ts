@@ -47,8 +47,8 @@ export class ConversationsController {
   @HttpCode(200)
   status(@Agent() agent: AgentContext, @Param('id') id: string, @Body() body: unknown) {
     // Agents cannot close: closing happens only through the reopen-window timer.
-    const { to } = parse(z.object({ to: z.enum(['open', 'pending', 'resolved']) }), body);
-    return this.conversations.changeStatus(agent, parse(uuid, id), to);
+    const { to, reasonId } = parse(z.object({ to: z.enum(['open', 'pending', 'resolved']), reasonId: uuid.optional() }), body);
+    return this.conversations.changeStatus(agent, parse(uuid, id), to, reasonId);
   }
 
   @Post(':id/assign')
