@@ -270,10 +270,31 @@ export function init(options: InitOptions) {
   opts = options;
   api = (options.apiUrl ?? scriptOrigin).replace(/\/$/, '');
   ui = buildUi();
-  start().catch((err) => {
-    console.warn('[support widget] could not start:', err.code ?? err.message);
-    ui?.setError('Chat is unavailable right now.');
-  });
+  void startWithRetry();
+}
+
+/**
+ * Starts the chat, retrying while the server is unreachable or busy, for example
+ * while it wakes up or restarts after an update (up to about a minute and a half).
+ * Errors that retrying cannot fix, such as a wrong widget key, are shown at once.
+ */
+async function startWithRetry() {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await start();
+      ui?.clearError();
+      return;
+    } catch (err: any) {
+      console.warn('[support widget] could not start:', err.code ?? err.message);
+      const temporary = !err.status || err.status >= 500 || err.status === 408 || err.status === 429;
+      if (!temporary || attempt >= 8) {
+        ui?.setError('Chat is unavailable right now.');
+        return;
+      }
+      ui?.setError('Connecting…');
+      await new Promise((r) => setTimeout(r, Math.min(2000 * 2 ** attempt, 15_000)));
+    }
+  }
 }
 
 // ------------------------------------------------------------------ UI
@@ -399,6 +420,10 @@ function buildUi() {
     setError(text: string) {
       error.textContent = text;
       error.hidden = false;
+    },
+    clearError() {
+      error.textContent = '';
+      error.hidden = true;
     },
   };
 }
