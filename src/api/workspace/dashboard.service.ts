@@ -17,17 +17,25 @@ const seconds = (v: unknown) => (v === null || v === undefined ? null : Math.rou
 export class DashboardService {
   constructor(private db: Db) {}
 
-  dashboard(agent: AgentContext, days: number) {
+  /** timeZone decides where "today" starts; it comes from the viewer's browser. */
+  dashboard(agent: AgentContext, days: number, timeZone: string) {
     return this.db.tenant(agent.workspaceId, async (tx) => {
-      const [now, current, previous, reasons, agents, attention] = await Promise.all([
+      const [now, current, previous, reasons, agents, attention, availability] = await Promise.all([
         this.now(tx),
         this.totals(tx, days, 0),
         this.totals(tx, days, 1),
         this.reasons(tx, days),
         this.agents(tx, days),
         this.attention(tx, days),
+        this.availability(tx, days, timeZone),
       ]);
-      return { days, generatedAt: new Date().toISOString(), attentionMinutes: ATTENTION_MINUTES, now, current, previous, reasons, agents, attention };
+      for (const m of now.team) m.availableTodaySeconds = availability.today.get(m.id) ?? 0;
+      for (const a of agents) a.availableSeconds = availability.period.get(a.id) ?? 0;
+      return {
+        days, generatedAt: new Date().toISOString(), attentionMinutes: ATTENTION_MINUTES,
+        todayStartedAt: availability.todayStart, availabilityTrackedSince: availability.trackedSince,
+        now, current, previous, reasons, agents, attention,
+      };
     });
   }
 
@@ -53,7 +61,7 @@ export class DashboardService {
        where wm.deleted_at is null order by wm.is_available desc, lower(u.name)`)).rows;
     return {
       open: r.open, unassigned: r.unassigned, awaitingReply: r.awaiting_reply, longestWaitSeconds: seconds(r.longest_wait),
-      team: team.map((m) => ({ id: m.id, name: m.name, role: m.role, available: m.is_available, openNow: m.open_now })),
+      team: team.map((m) => ({ id: m.id, name: m.name, role: m.role, available: m.is_available, openNow: m.open_now, availableTodaySeconds: 0 })),
     };
   }
 
@@ -134,8 +142,40 @@ export class DashboardService {
     return rows.map((r) => ({
       id: r.id, name: r.name, role: r.role, available: r.is_available,
       handled: r.handled, resolved: r.resolved, firstResponseSeconds: seconds(r.first_response),
-      ratingAverage: r.rating_avg, ratings: r.ratings, openNow: r.open_now,
+      ratingAverage: r.rating_avg, ratings: r.ratings, openNow: r.open_now, availableSeconds: 0,
     }));
+  }
+
+  // ------------------------------------------------------------------ time available
+
+  /**
+   * Seconds each member was switched to Available since local midnight (today)
+   * and in the chosen period. Each history row starts a stretch that lasts until
+   * the member's next row, or until now; stretches are clipped to the window.
+   * Nothing is known before tracking started, so that time counts as away.
+   */
+  private async availability(tx: Tx, days: number, timeZone: string) {
+    const rows = (await tx.query(
+      `with bounds as (
+         select (date_trunc('day', now() at time zone $2) at time zone $2) as today, now() - make_interval(days => $1) as period),
+       stretches as (
+         select user_id, available, created_at as starts,
+                lead(created_at, 1, now()) over (partition by user_id order by created_at, id) as ends
+         from member_availability_events)
+       select s.user_id,
+         coalesce(sum(extract(epoch from s.ends - greatest(s.starts, b.today))) filter (where s.available and s.ends > b.today), 0) as today,
+         coalesce(sum(extract(epoch from s.ends - greatest(s.starts, b.period))) filter (where s.available and s.ends > b.period), 0) as period
+       from stretches s, bounds b
+       group by s.user_id`, [days, timeZone])).rows;
+    const meta = (await tx.query(
+      `select (date_trunc('day', now() at time zone $1) at time zone $1) as today,
+              (select min(created_at) from member_availability_events) as since`, [timeZone])).rows[0];
+    return {
+      today: new Map<string, number>(rows.map((r) => [r.user_id, Math.round(Number(r.today))])),
+      period: new Map<string, number>(rows.map((r) => [r.user_id, Math.round(Number(r.period))])),
+      todayStart: meta.today as string,
+      trackedSince: meta.since as string | null,
+    };
   }
 
   // ------------------------------------------------------------------ needs attention

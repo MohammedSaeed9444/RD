@@ -7,6 +7,11 @@ import { businessHoursSchema } from './business-hours';
 import { DashboardService } from './dashboard.service';
 import { WorkspaceService } from './workspace.service';
 
+/** An IANA time zone such as "Asia/Baghdad"; "today" starts at midnight there. */
+const timeZone = z.string().max(64).default('UTC').refine((tz) => {
+  try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; }
+}, 'unknown time zone');
+
 const shortcut = z.string().regex(/^[a-z0-9_-]{1,32}$/, 'lowercase letters, digits, - and _ only');
 
 @Controller('v1')
@@ -116,9 +121,11 @@ export class WorkspaceController {
 
   // Team leader's dashboard
   @Get('reports/dashboard')
-  dashboard(@Agent() agent: AgentContext, @Query('days') days?: string) {
+  dashboard(@Agent() agent: AgentContext, @Query('days') days?: string, @Query('tz') tz?: string) {
     requireRole(agent, 'admin');
-    return this.dashboards.dashboard(agent, parse(z.coerce.number().int().refine((d) => [1, 7, 30].includes(d), 'use 1, 7 or 30').default(7), days));
+    return this.dashboards.dashboard(agent,
+      parse(z.coerce.number().int().refine((d) => [1, 7, 30].includes(d), 'use 1, 7 or 30').default(7), days),
+      parse(timeZone, tz));
   }
 
   // Satisfaction report

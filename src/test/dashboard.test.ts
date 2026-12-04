@@ -62,4 +62,43 @@ describe('dashboard', () => {
     // The waiting chat is younger than the attention threshold, so it is not listed yet.
     assert.equal(d.attention.unassigned.length, 0);
   });
+
+  test('counts how long each agent was switched to Available', async () => {
+    const owner = await signupWorkspace(req, 'Shifts');
+    const inv = await req('POST', '/v1/invitations', { token: owner.token, body: { email: `shift-${Date.now()}@example.com`, role: 'agent' } });
+    const agent = (await req('POST', '/v1/auth/accept-invite', { body: { token: inv.body.devToken, name: 'Omar', password: 'a long enough password' } })).body;
+
+    // Available for two hours, then Away. Every switch is recorded by the database.
+    await req('POST', '/v1/me/availability', { token: agent.token, body: { available: true } });
+    await env.system.query(
+      `update member_availability_events set created_at = now() - interval '2 hours'
+       where user_id = $1 and available`, [agent.user.id]);
+    await req('POST', '/v1/me/availability', { token: agent.token, body: { available: false } });
+
+    const d = (await req('GET', '/v1/reports/dashboard?days=1&tz=Asia/Baghdad', { token: owner.token })).body;
+    const row = d.agents.find((a: any) => a.id === agent.user.id);
+    assert.ok(Math.abs(row.availableSeconds - 7200) <= 5, `about two hours, got ${row.availableSeconds}`);
+    const card = d.now.team.find((m: any) => m.id === agent.user.id);
+    assert.ok(card.availableTodaySeconds > 0 && card.availableTodaySeconds <= row.availableSeconds + 1);
+    assert.ok(d.availabilityTrackedSince);
+
+    // Still available right now: the time keeps counting up to the moment of the report.
+    // (Move the earlier history an hour back first, so the new stretch comes after it.)
+    await env.system.query(`update member_availability_events set created_at = created_at - interval '1 hour' where user_id = $1`, [agent.user.id]);
+    await req('POST', '/v1/me/availability', { token: agent.token, body: { available: true } });
+    await env.system.query(
+      `update member_availability_events set created_at = now() - interval '30 minutes'
+       where id = (select max(id) from member_availability_events where user_id = $1)`, [agent.user.id]);
+    const d2 = (await req('GET', '/v1/reports/dashboard?days=1', { token: owner.token })).body;
+    const row2 = d2.agents.find((a: any) => a.id === agent.user.id);
+    assert.ok(Math.abs(row2.availableSeconds - 9000) <= 5, `two and a half hours, got ${row2.availableSeconds}`);
+
+    // Removing someone from the team ends their available time.
+    await req('DELETE', `/v1/members/${agent.user.id}`, { token: owner.token });
+    const last = (await env.system.query(
+      'select available from member_availability_events where user_id = $1 order by id desc limit 1', [agent.user.id])).rows[0];
+    assert.equal(last.available, false);
+
+    assert.equal((await req('GET', '/v1/reports/dashboard?tz=Not/AZone', { token: owner.token })).status, 400);
+  });
 });

@@ -788,7 +788,12 @@ function openConversation(id: string) {
 
 async function dashboardView() {
   window.clearTimeout(dashboardTimer);
-  const d = await call<any>('GET', `/v1/reports/dashboard?days=${dashboardDays}`);
+  const tz = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  const d = await call<any>('GET', `/v1/reports/dashboard?days=${dashboardDays}&tz=${tz}`);
+  // Availability is recorded from the day this feature went live; say so when it limits a figure.
+  const trackedSince = d.availabilityTrackedSince ? new Date(d.availabilityTrackedSince) : null;
+  const partialToday = !trackedSince || trackedSince > new Date(d.todayStartedAt);
+  const partialPeriod = !trackedSince || trackedSince.getTime() > Date.now() - dashboardDays * 86_400_000;
   // Waiting times keep growing; refresh while the page is open. Chat events also redraw it.
   dashboardTimer = window.setTimeout(() => { if (view === 'dashboard') render(); }, 30_000);
   const periodWord = { 1: 'last 24 hours', 7: 'last 7 days', 30: 'last 30 days' }[dashboardDays];
@@ -805,7 +810,8 @@ async function dashboardView() {
     h('div', { class: `tile${warn ? ' warn' : ''}` }, h('div', { class: 'tile-value' }, value), h('div', { class: 'tile-label' }, label));
   const team = h('div', { class: 'team-now' }, ...n.team.map((m: any) => h('div', { class: 'team-member' },
     avatar(m.name, 'sm'),
-    h('div', { class: 'grow' }, h('div', { dir: 'auto' }, m.name), h('div', { class: 'meta' }, m.available ? '● Available' : '○ Away')),
+    h('div', { class: 'grow' }, h('div', { dir: 'auto' }, m.name),
+      h('div', { class: 'meta' }, m.available ? '● Available' : '○ Away', ' · ', h('span', { title: 'Time switched to Available since midnight' }, `${duration(m.availableTodaySeconds)} today`))),
     h('div', { class: 'team-open', title: 'Open conversations assigned now' }, String(m.openNow), h('span', { class: 'meta' }, ' open')))));
   const nowCard = h('section', { class: 'card stack' },
     h('div', { class: 'row between' }, h('h3', {}, 'Right now'), h('span', { class: 'meta' }, `Updated ${clock(d.generatedAt)}`)),
@@ -814,7 +820,8 @@ async function dashboardView() {
       tile(String(n.unassigned), 'waiting with nobody assigned', n.unassigned > 0),
       tile(String(n.awaitingReply), 'waiting for our reply', n.awaitingReply > 0),
       tile(duration(n.longestWaitSeconds), 'longest wait for a reply', (n.longestWaitSeconds ?? 0) > d.attentionMinutes * 60)),
-    team);
+    team,
+    partialToday && trackedSince ? h('p', { class: 'meta' }, `Available time is recorded from ${when(d.availabilityTrackedSince)}; earlier time today is not counted.`) : null);
 
   // 2. Key numbers for the period
   const c = d.current, p = d.previous;
@@ -862,7 +869,8 @@ async function dashboardView() {
     h('div', { class: 'table-scroll' }, h('table', { class: 'agents' },
       h('thead', {}, h('tr', {},
         th('name', 'Agent'), th('handled', 'Chats handled', 'Conversations they replied in'), th('resolved', 'Resolved'),
-        th('firstResponseSeconds', 'First response', 'Median wait for their first reply'), th('ratingAverage', 'Rating'), th('openNow', 'Open now'))),
+        th('firstResponseSeconds', 'First response', 'Median wait for their first reply'), th('ratingAverage', 'Rating'),
+        th('availableSeconds', 'Time available', 'Time switched to Available in this period'), th('openNow', 'Open now'))),
       h('tbody', {}, ...agents.map((a: any) => h('tr', {},
         h('td', {}, h('div', { class: 'row' }, avatar(a.name, 'sm'), h('span', { dir: 'auto' }, a.name),
           h('span', { class: 'meta' }, a.available ? '● Available' : '○ Away'))),
@@ -870,7 +878,9 @@ async function dashboardView() {
         h('td', { class: 'num' }, String(a.resolved)),
         h('td', { class: 'num' }, duration(a.firstResponseSeconds)),
         h('td', { class: 'num' }, a.ratings ? `${a.ratingAverage} (${a.ratings})` : '—'),
-        h('td', { class: 'num' }, String(a.openNow))))))));
+        h('td', { class: 'num' }, duration(a.availableSeconds)),
+        h('td', { class: 'num' }, String(a.openNow))))))),
+    partialPeriod && trackedSince ? h('p', { class: 'meta' }, `Time available counts from ${when(d.availabilityTrackedSince)}, when RD started recording it.`) : null);
 
   // 5. Needs attention
   const att = d.attention;
