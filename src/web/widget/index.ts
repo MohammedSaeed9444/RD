@@ -11,7 +11,15 @@ export interface InitOptions {
   /** Returns a JWT signed by the host's backend, or null when nobody is logged in. */
   getIdentityToken?: () => Promise<string | null>;
   title?: string;
+  /**
+   * The person signed in to the website, if any. Agents see this name instead of
+   * "Visitor", marked as not verified. Call Widget.setUser() when it changes.
+   */
+  user?: WidgetUser | null;
 }
+
+/** id is the website's own user ID; it keeps each person's chats apart on a shared browser. */
+export interface WidgetUser { id: string; name?: string; email?: string; username?: string }
 
 interface Message { id: string; conversationId: string; senderType: string; body: string; createdAt: string; clientMessageId?: string | null; pending?: boolean; failed?: boolean }
 interface Conversation { id: string; status: string; agentLastRead?: string | null; rated?: boolean }
@@ -35,7 +43,7 @@ let ratingState: 'hidden' | 'ask' | 'thanks' = 'hidden';
 let refreshTimer: number | undefined;
 let ui: ReturnType<typeof buildUi> | null = null;
 
-const guestKey = () => `spw_guest_${opts.widgetKey}`;
+const guestKey = () => `spw_guest_${opts.widgetKey}${opts.user?.id ? `_${opts.user.id}` : ''}`;
 
 function tokenSub(jwt: string | null): string | null {
   if (!jwt) return null;
@@ -74,6 +82,7 @@ async function start() {
         language: (navigator.language || '').split('-')[0] || undefined,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
+      profile: opts.user ? clean({ name: opts.user.name, email: opts.user.email, username: opts.user.username }) : undefined,
     });
   session = { token: res.sessionToken, expiresAt: res.expiresAt, sub: tokenSub(identityToken) };
   if (res.guestToken) localStorage.setItem(guestKey(), res.guestToken);
@@ -258,6 +267,40 @@ export async function logout() {
   window.clearTimeout(refreshTimer);
   render();
   await start();
+}
+
+/** Drops empty and over-long values so one bad field does not stop the chat from starting. */
+function clean(p: Record<string, string | undefined>) {
+  const limits: Record<string, number> = { name: 100, email: 254, username: 64 };
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(p)) {
+    const t = typeof v === 'string' ? v.trim() : '';
+    if (t && t.length <= limits[k] && (k !== 'email' || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(t))) out[k] = t;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * Tells the chat who is signed in to the website (or null after sign-out).
+ * A different person gets their own chat history; the same person just updates their name.
+ */
+export async function setUser(user: WidgetUser | null) {
+  if (!opts) return;
+  const before = opts.user ?? null;
+  const same = before?.id === user?.id;
+  if (same && before?.name === user?.name && before?.email === user?.email && before?.username === user?.username) return;
+  opts.user = user;
+  socket?.disconnect();
+  socket = null;
+  session = null;
+  if (!same) {
+    conversation = null;
+    messages = [];
+    ratingState = 'hidden';
+    render();
+  }
+  window.clearTimeout(refreshTimer);
+  await startWithRetry();
 }
 
 /** Call after the host app's user logs in, to switch from guest to identified. */

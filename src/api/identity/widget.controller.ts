@@ -75,6 +75,12 @@ export class WidgetController {
         timeZone: z.string().max(64).optional(),
         language: z.string().max(35).optional(),
       }).optional(),
+      // Who the website says is signed in. Not verified: it only names this browser's guest.
+      profile: z.object({
+        name: z.string().trim().min(1).max(100).optional(),
+        email: z.string().trim().email().max(254).optional(),
+        username: z.string().trim().min(1).max(64).optional(),
+      }).optional(),
     }), body);
     return this.identity.createSession({
       ...input,

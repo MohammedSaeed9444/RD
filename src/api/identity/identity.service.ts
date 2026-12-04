@@ -19,6 +19,7 @@ export interface SessionRequest {
   identityToken?: string;
   guestToken?: string;
   context?: { locale?: string; timeZone?: string; language?: string };
+  profile?: { name?: string; email?: string; username?: string };
   origin?: string;
   ip: string | null;
   userAgent?: string;
@@ -180,6 +181,16 @@ export class IdentityService {
           `insert into customers (id, workspace_id, kind, guest_token_hash, first_app_id, last_seen_at)
            values ($1, $2, 'guest', $3, $4, now()) returning *`,
           [uuidv7(), app.workspace_id, sha256(newGuestToken), app.app_id])).rows[0];
+      }
+      // The website named its signed-in user. This can only label this browser's own
+      // guest; agents see it marked as not verified. A signed identity token wins.
+      const p = req.profile;
+      if (p && (p.name || p.email || p.username)) {
+        customer = (await tx.query(
+          `update customers set name = coalesce($2, name), email = coalesce($3, email),
+             attributes = attributes || $4::jsonb, updated_at = now()
+           where id = $1 returning *`,
+          [customer.id, p.name ?? null, p.email ?? null, JSON.stringify(p.username ? { username: p.username } : {})])).rows[0];
       }
     }
 

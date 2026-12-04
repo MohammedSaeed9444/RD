@@ -329,7 +329,7 @@ async function conversationsView() {
     h('div', { class: 'row between' },
       h('div', { class: 'row tags' },
         h('span', { class: 'app-tag' }, cv.appName),
-        cv.customer.kind === 'guest' ? h('span', { class: 'tag' }, 'Visitor') : null,
+        cv.customer.kind === 'guest' && !cv.customer.name ? h('span', { class: 'tag' }, 'Visitor') : null,
         inboxView === 'everything' || inboxView === 'pending' || inboxView === 'resolved' || inboxView === 'closed' ? badge(cv.status) : null,
         ...cv.labels.map((l: any) => labelChip(l)),
         cv.rating ? stars(cv.rating) : null),
@@ -600,7 +600,7 @@ async function conversationDetail(id: string) {
 
 // ------------------------------------------------------------------ contact panel
 
-const PROPERTY_LABELS: Record<string, string> = { locale: 'Locale', timeZone: 'Time zone', language: 'Language', phone: 'Phone' };
+const PROPERTY_LABELS: Record<string, string> = { locale: 'Locale', timeZone: 'Time zone', language: 'Language', phone: 'Phone', username: 'Username' };
 
 function contactPanel(c: any, id: string) {
   const cu = c.customer;
@@ -630,7 +630,8 @@ function contactPanel(c: any, id: string) {
       h('div', { class: 'grow' },
         h('div', { class: 'row between' }, h('strong', { dir: 'auto' }, customerName(cu)),
           h('button', { class: 'link', onclick: () => { editingContact = true; render(); } }, 'Edit')),
-        h('div', { class: 'meta' }, cu.kind === 'identified' ? `Signed in · ${cu.external_id}` : 'Visitor (not signed in)'),
+        h('div', { class: 'meta', title: cu.kind === 'guest' && cu.name ? 'The website sent this name; RD has not verified who the person is.' : '' },
+          cu.kind === 'identified' ? `Signed in · ${cu.external_id}` : cu.name ? 'Name from the website · not verified' : 'Visitor (not signed in)'),
         h('div', { class: 'contact-line' }, '✉ ', cu.email ?? h('span', { class: 'meta' }, 'Not available')),
         h('div', { class: 'contact-line' }, '☎ ', phone ?? h('span', { class: 'meta' }, 'Not available'))));
 
