@@ -42,6 +42,8 @@ let agentTypingTimer: number | undefined;
 let ratingState: 'hidden' | 'ask' | 'thanks' = 'hidden';
 let refreshTimer: number | undefined;
 let ui: ReturnType<typeof buildUi> | null = null;
+/** Bumped by destroy(), so a start that is still retrying knows to give up. */
+let generation = 0;
 
 const guestKey = () => `spw_guest_${opts.widgetKey}${opts.user?.id ? `_${opts.user.id}` : ''}`;
 
@@ -308,6 +310,32 @@ export async function identify() {
   await start();
 }
 
+/**
+ * Removes the chat from the page and forgets this page's session, so another
+ * person signing in on the same device starts clean. init() may be called again.
+ */
+export function destroy() {
+  generation++;
+  stopTyping();
+  socket?.disconnect();
+  socket = null;
+  session = null;
+  config = null;
+  conversation = null;
+  messages = [];
+  agentTyping = false;
+  ratingState = 'hidden';
+  window.clearTimeout(refreshTimer);
+  window.clearTimeout(agentTypingTimer);
+  document.getElementById('support-widget-root')?.remove();
+  ui = null;
+}
+
+/** Opens the chat panel, for pages that are about support and should show the chat at once. */
+export function open() {
+  ui?.open();
+}
+
 export function init(options: InitOptions) {
   if (ui) return;
   opts = options;
@@ -322,12 +350,16 @@ export function init(options: InitOptions) {
  * Errors that retrying cannot fix, such as a wrong widget key, are shown at once.
  */
 async function startWithRetry() {
+  const gen = generation;
   for (let attempt = 0; ; attempt++) {
+    if (gen !== generation) return;
     try {
       await start();
+      if (gen !== generation) { socket?.disconnect(); socket = null; session = null; return; }
       ui?.clearError();
       return;
     } catch (err: any) {
+      if (gen !== generation) return;
       console.warn('[support widget] could not start:', err.code ?? err.message);
       const temporary = !err.status || err.status >= 500 || err.status === 408 || err.status === 429;
       if (!temporary || attempt >= 8) {
@@ -443,6 +475,7 @@ function buildUi() {
 
   return {
     isOpen: () => !panel.hidden,
+    open: () => toggle(true),
     render() {
       status.textContent = !config ? '' : config.online ? 'We are online' : 'We are away. Leave a message.';
       list.replaceChildren();

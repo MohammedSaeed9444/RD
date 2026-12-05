@@ -600,6 +600,11 @@ async function conversationDetail(id: string) {
 
 // ------------------------------------------------------------------ contact panel
 
+/** "plateNumber" or "plate_number" → "Plate number", for properties an app sends. */
+const humanize = (key: string) => {
+  const words = key.replace(/[_-]+/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
 const PROPERTY_LABELS: Record<string, string> = { locale: 'Locale', timeZone: 'Time zone', language: 'Language', phone: 'Phone', username: 'Username' };
 
 function contactPanel(c: any, id: string) {
@@ -641,7 +646,7 @@ function contactPanel(c: any, id: string) {
   return h('aside', { class: 'side', 'aria-label': 'Contact and conversation details' },
     panel('Contact info', info),
     props.length ? panel('Contact properties', h('dl', { class: 'props' },
-      ...props.flatMap(([k, v]) => [h('dt', {}, PROPERTY_LABELS[k] ?? k), h('dd', { dir: 'auto' }, String(v))]))) : null,
+      ...props.flatMap(([k, v]) => [h('dt', {}, PROPERTY_LABELS[k] ?? humanize(k)), h('dd', { dir: 'auto' }, String(v))]))) : null,
     panel('Labels',
       h('div', { class: 'row' }, ...c.labels.map((l: any) => labelChip(l, () => toggleLabel(id, l.id, false)))),
       labels.filter((l) => !c.labels.some((x: any) => x.id === l.id)).length ? h('select', {
