@@ -1213,10 +1213,10 @@ function agentStatus(a: any): 'available' | 'away' | 'offline' | 'removed' {
 }
 const STATUS_TEXT = { available: '● Available', away: '○ Away', offline: 'Offline', removed: 'Removed' };
 
-/** What the Handled card compares with, in words. */
-function previousText() {
-  return an.preset === 'today' ? 'yesterday' : an.preset === 'yesterday' ? 'the day before'
-    : an.preset === '7d' ? 'the previous 7 days' : an.preset === '30d' ? 'the previous 30 days' : 'the previous period';
+/** The period shown, in words, under the Handled card. */
+function periodText() {
+  return an.preset === 'today' ? 'today' : an.preset === 'yesterday' ? 'yesterday'
+    : an.preset === '7d' ? 'last 7 days' : an.preset === '30d' ? 'last 30 days' : rangeText();
 }
 
 /** The agents table as a CSV file, as it is shown: same filter, search and order. */
@@ -1269,14 +1269,12 @@ async function agentsTableView() {
 
   // Summary cards for the whole team.
   const t = d.team;
-  const change = t.resolved - t.previousResolved;
   const target = d.targets.firstResponseMinutes * 60;
   const card = (label: string, value: HTMLElement | string, note: HTMLElement | null, hint: string) =>
     h('div', { class: 'an-card', title: hint }, h('div', { class: 'an-card-label' }, label), h('div', { class: 'an-card-value' }, value), note);
   const cards = h('div', { class: 'an-cards' },
-    card('Handled', String(t.resolved),
-      h('div', { class: 'an-card-note' }, change === 0 ? `same as ${previousText()}` : `${change > 0 ? '+' : '−'}${Math.abs(change)} vs ${previousText()}`),
-      `Conversations resolved by the team. ${t.previousResolved} in ${previousText()} (up to the same time of day).`),
+    card('Handled', String(t.resolved), h('div', { class: 'an-card-note' }, periodText()),
+      'Conversations resolved by the team in this period.'),
     card('Avg first response', t.firstResponseAverageSeconds === null ? '—' : duration(t.firstResponseAverageSeconds),
       t.firstResponseAverageSeconds === null ? null : t.firstResponseAverageSeconds > target
         ? h('div', { class: 'an-card-note bad' }, `above ${duration(target)} target`)
