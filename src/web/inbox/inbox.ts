@@ -344,7 +344,7 @@ const REPLY_DOTS: Record<string, string> = {
   awaiting_reply: 'Customer wrote again after your reply',
 };
 
-/** Red: the team has not answered yet. Amber: answered, but the customer has written since. */
+/** Red: the team has not answered yet. Bright yellow: answered, but the customer has written since. */
 function replyDot(state: string | null | undefined) {
   if (!state || !REPLY_DOTS[state]) return null;
   return h('span', { class: `reply-dot ${state}`, title: REPLY_DOTS[state], role: 'img', 'aria-label': REPLY_DOTS[state] });
