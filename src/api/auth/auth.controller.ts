@@ -28,6 +28,19 @@ export class AuthController {
     return this.auth.login(parse(z.object({ email: z.string().email(), password: z.string(), workspaceId: uuid.optional() }), body));
   }
 
+  @Post('auth/switch-workspace')
+  @HttpCode(200)
+  @UseGuards(AgentGuard)
+  switchWorkspace(@Agent() agent: AgentContext, @Body() body: unknown) {
+    return this.auth.switchWorkspace(agent, parse(z.object({ workspaceId: uuid }), body).workspaceId);
+  }
+
+  @Get('me/workspaces')
+  @UseGuards(AgentGuard)
+  myWorkspaces(@Agent() agent: AgentContext) {
+    return this.auth.myWorkspaces(agent);
+  }
+
   @Post('auth/verify-email')
   @HttpCode(200)
   verify(@Body() body: unknown) {

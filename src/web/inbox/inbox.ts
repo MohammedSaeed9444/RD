@@ -37,6 +37,9 @@ let reasons: Array<{ id: string; name: string; usedLast30Days: number }> = [];
 let replies: Array<{ id: string; title: string; shortcut: string; body: string; createdBy: string }> = [];
 /** Workspace settings; agents read agentAnalyticsEnabled from it. */
 let wsSettings: any = null;
+/** Every workspace this person belongs to, for the switcher, with their open conversations in each. */
+let myWorkspaces: Array<{ id: string; name: string; role: string; current: boolean; openMine: number }> = [];
+const LAST_WS = 'inbox_last_workspace';
 /** Unsent reply text per conversation, so live updates never wipe a draft. */
 const drafts = new Map<string, string>();
 /** Messages on their way to the server, per conversation: shown at once, replaced by the saved copy. */
@@ -61,9 +64,10 @@ const when = (iso?: string) => (iso ? new Date(iso).toLocaleString() : '');
 const memberName = (id?: string | null) => (id ? members.find((m) => m.id === id)?.name ?? 'Someone' : 'Unassigned');
 const badge = (s: string) => h('span', { class: `badge ${s}` }, s.replace('_', ' '));
 
-function setAuth(res: { token: string; user: { id: string; name?: string }; role: string }) {
+function setAuth(res: { token: string; user: { id: string; name?: string }; role: string; workspaceId?: string }) {
   auth = { token: res.token, userId: res.user.id, role: res.role, name: res.user.name };
   localStorage.setItem('inbox_auth', JSON.stringify(auth));
+  if (res.workspaceId) localStorage.setItem(LAST_WS, res.workspaceId);
   location.hash = '';
   void boot();
 }
@@ -88,7 +92,11 @@ function renderAuth(mode: 'login' | 'signup' | 'invite', note?: string) {
     onsubmit: (e: Event) => {
       e.preventDefault();
       const d = Object.fromEntries(new FormData(e.target as HTMLFormElement)) as Record<string, string>;
-      const req = mode === 'login' ? call('POST', '/v1/auth/login', d)
+      // Sign in to the workspace used last time; if that is no longer possible, to the first one.
+      const last = localStorage.getItem(LAST_WS);
+      const login = () => call('POST', '/v1/auth/login', last ? { ...d, workspaceId: last } : d)
+        .catch((e: Error) => { if (last && e.message === 'no_workspace') return call('POST', '/v1/auth/login', d); throw e; });
+      const req = mode === 'login' ? login()
         : mode === 'signup' ? call('POST', '/v1/auth/signup', d)
         : call('POST', '/v1/auth/accept-invite', { ...d, token: inviteToken });
       req.then(setAuth).catch(fail);
@@ -134,13 +142,44 @@ async function loadLookups() {
     auth.role = me.role;
     localStorage.setItem('inbox_auth', JSON.stringify(auth));
   }
-  [members, labels, replies, reasons, wsSettings] = await Promise.all([
+  [members, labels, replies, reasons, wsSettings, myWorkspaces] = await Promise.all([
     call('GET', '/v1/members').catch(() => []),
     call('GET', '/v1/labels').catch(() => []),
     call('GET', '/v1/canned-responses').catch(() => []),
     call('GET', '/v1/contact-reasons').catch(() => []),
     call('GET', '/v1/workspace').catch(() => null),
+    call('GET', '/v1/me/workspaces').catch(() => []),
   ]);
+}
+
+/** Open another of this person's workspaces. */
+async function switchWorkspace(id: string) {
+  const res = await call('POST', '/v1/auth/switch-workspace', { workspaceId: id });
+  selectedConv = null;
+  selectedTicket = null;
+  view = 'conversations';
+  setAuth(res);
+}
+
+// Conversations waiting in the other workspaces arrive on their sockets, not this one,
+// so the switcher's counts are refreshed every half minute.
+window.setInterval(async () => {
+  if (!auth || myWorkspaces.length < 2 || document.hidden) return;
+  const fresh = await call<typeof myWorkspaces>('GET', '/v1/me/workspaces').catch(() => null);
+  if (!fresh || JSON.stringify(fresh) === JSON.stringify(myWorkspaces)) return;
+  myWorkspaces = fresh;
+  const old = document.querySelector('.ws-switch');
+  if (old) old.replaceWith(workspaceSwitch());
+}, 30000);
+
+function workspaceSwitch() {
+  const others = myWorkspaces.filter((w) => !w.current).reduce((n, w) => n + w.openMine, 0);
+  return h('label', { class: `ws-switch${others ? ' waiting' : ''}`, title: others ? `${others} open conversation${others === 1 ? '' : 's'} assigned to you in another workspace` : 'Switch workspace' },
+    h('span', { class: 'visually-hidden' }, 'Workspace'),
+    h('select', { 'aria-label': 'Workspace', onchange: (e: Event) => { void switchWorkspace((e.target as HTMLSelectElement).value).catch((err: Error) => alert(err.message)); } },
+      ...myWorkspaces.map((w) => h('option', { value: w.id, selected: w.current },
+        w.openMine ? `${w.name} · ${w.openMine} open` : w.name))),
+    others ? h('span', { class: 'ws-dot', 'aria-hidden': 'true' }) : null);
 }
 
 function connectSocket() {
@@ -299,6 +338,7 @@ function header(title: string) {
   });
   return h('header', { class: 'appbar' },
     h('h1', {}, title),
+    myWorkspaces.length > 1 ? workspaceSwitch() : null,
     h('label', { class: `presence${me?.is_available ? ' on' : ''}`, title: me?.is_available ? 'You are receiving new conversations' : 'You will not be assigned new conversations' },
       h('span', { class: 'dot', 'aria-hidden': 'true' }), me?.is_available ? 'Available' : 'Away', available),
     h('span', { class: 'who-am-i' }, me?.name ?? ''));

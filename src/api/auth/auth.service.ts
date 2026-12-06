@@ -67,6 +67,38 @@ export class AuthService {
     });
   }
 
+  /** Move a signed-in person to another of their workspaces: a new token, no password. */
+  async switchWorkspace(agent: AgentContext, workspaceId: string) {
+    return this.db.global(async (tx) => {
+      const memberships = (await tx.query('select * from lookup_user_workspaces($1)', [agent.userId])).rows;
+      const chosen = memberships.find((m) => m.workspace_id === workspaceId);
+      if (!chosen) fail(403, 'no_workspace');
+      const user = (await tx.query('select id, email, name from users where id = $1 and deleted_at is null', [agent.userId])).rows[0];
+      if (!user) fail(401, 'unauthorized');
+      const ctx: AgentContext = { userId: user.id, workspaceId: chosen.workspace_id, role: chosen.role as Role };
+      return {
+        token: signAgentToken(ctx),
+        user: { id: user.id, email: user.email, name: user.name },
+        workspaceId: ctx.workspaceId,
+        role: ctx.role,
+        workspaces: memberships.map((m) => ({ id: m.workspace_id, name: m.workspace_name, role: m.role })),
+      };
+    });
+  }
+
+  /** Every workspace the person belongs to, with the open conversations assigned to them in each. */
+  async myWorkspaces(agent: AgentContext) {
+    return this.db.global(async (tx) => {
+      const memberships = (await tx.query('select * from lookup_user_workspaces($1)', [agent.userId])).rows;
+      const counts = new Map<string, number>((await tx.query('select * from member_open_counts($1)', [agent.userId])).rows
+        .map((r) => [r.workspace_id, r.open_mine]));
+      return memberships.map((m) => ({
+        id: m.workspace_id, name: m.workspace_name, role: m.role,
+        current: m.workspace_id === agent.workspaceId, openMine: counts.get(m.workspace_id) ?? 0,
+      }));
+    });
+  }
+
   private async sendVerification(userId: string, email: string) {
     const token = jwt.sign({}, config.agentJwtSecret, { algorithm: 'HS256', subject: userId, issuer: VERIFY_ISSUER, expiresIn: '2d' });
     await this.mailer.send({
