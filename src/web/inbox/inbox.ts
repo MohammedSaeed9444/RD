@@ -238,6 +238,8 @@ const ICONS = {
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
   system: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/>',
 };
 function icon(name: keyof typeof ICONS, fill = false) {
@@ -942,6 +944,8 @@ function presetRange(p: Exclude<Preset, 'custom'>) {
 const an = { preset: '7d' as Preset, ...presetRange('7d'), agent: '', app: '', tab: 'overview' as 'overview' | 'agents', profile: null as string | null, search: '' };
 let dashboardTimer: number | undefined;
 let agentSort: { key: string; desc: boolean } = { key: 'handled', desc: true };
+/** The agents table's status filter: everyone, or who is Available, Away or not signed in right now. */
+let agentFilter: 'all' | 'available' | 'away' | 'offline' = 'all';
 
 /** "45s", "4m 12s", "1h 20m", "2d 4h". */
 function duration(sec: number | null | undefined): string {
@@ -999,7 +1003,7 @@ function analyticsQuery(withAgent: boolean) {
 }
 
 /** One filter row for every analytics page: period, agent (overview only) and channel. */
-function analyticsFilters(d: any, showAgent: boolean) {
+function analyticsFilters(d: any, showAgent: boolean, extra: HTMLElement | null = null) {
   const presets: Array<[Preset, string]> = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['custom', 'Custom']];
   const seg = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Period' },
     ...presets.map(([p, label]) => h('button', {
@@ -1024,7 +1028,7 @@ function analyticsFilters(d: any, showAgent: boolean) {
   const appSel = (d.apps ?? []).length > 1 ? h('select', { 'aria-label': 'Channel', onchange: (e: Event) => { an.app = (e.target as HTMLSelectElement).value; render(); } },
     h('option', { value: '' }, 'All channels'),
     ...d.apps.map((a: any) => h('option', { value: a.id, selected: an.app === a.id }, a.name))) : null;
-  return h('div', { class: 'an-filters' }, seg, custom, h('div', { class: 'grow' }), agentSel, appSel);
+  return h('div', { class: 'an-filters' }, seg, custom, h('div', { class: 'grow' }), agentSel, appSel, extra);
 }
 
 function analyticsTabs() {
@@ -1203,6 +1207,45 @@ async function overviewView() {
     trendsCard(d.daily, filtered ? `Daily trends, ${filtered}` : 'Daily trends'), attentionCard, reasonsCard);
 }
 
+/** Where an agent is right now, for the table's status filter. */
+function agentStatus(a: any): 'available' | 'away' | 'offline' | 'removed' {
+  return a.removed ? 'removed' : !a.signedInNow ? 'offline' : a.available ? 'available' : 'away';
+}
+const STATUS_TEXT = { available: '● Available', away: '○ Away', offline: 'Offline', removed: 'Removed' };
+
+/** What the Handled card compares with, in words. */
+function previousText() {
+  return an.preset === 'today' ? 'yesterday' : an.preset === 'yesterday' ? 'the day before'
+    : an.preset === '7d' ? 'the previous 7 days' : an.preset === '30d' ? 'the previous 30 days' : 'the previous period';
+}
+
+/** The agents table as a CSV file, as it is shown: same filter, search and order. */
+function exportAgentsCsv(rows: any[]) {
+  const cell = (v: unknown) => {
+    const t = v === null || v === undefined ? '' : String(v);
+    return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  const head = ['Agent', 'Status', 'Handled', 'First response', 'Average response time', 'Log in', 'Available', 'Away', 'Log out', 'Tickets'];
+  const lines = rows.map((a) => [
+    a.name, STATUS_TEXT[agentStatus(a)].replace(/^[●○] /, ''), a.resolved,
+    a.firstResponseAverageSeconds === null ? '' : duration(a.firstResponseAverageSeconds),
+    a.averageResponseSeconds === null ? '' : duration(a.averageResponseSeconds),
+    a.loggedInAt ? new Date(a.loggedInAt).toLocaleString() : '',
+    a.availableSignedInSeconds === null ? '' : awayText(a.availableSignedInSeconds),
+    a.awaySeconds === null ? '' : awayText(a.awaySeconds),
+    a.signedInNow ? 'Signed in now' : a.loggedOutAt ? new Date(a.loggedOutAt).toLocaleString() : '',
+    a.ticketsCreated,
+  ]);
+  // The byte order mark lets Excel read Arabic and other names correctly.
+  const csv = '﻿' + [head, ...lines].map((r) => r.map(cell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const link = h('a', { href: url, download: `agents-${an.from}${an.to !== an.from ? `-to-${an.to}` : ''}.csv` });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function agentsTableView() {
   const d = await call<any>('GET', `/v1/analytics/agents?${analyticsQuery(false)}`);
   const q = an.search.trim().toLowerCase();
@@ -1210,30 +1253,60 @@ async function agentsTableView() {
     const v = key === 'name' ? a.name.toLowerCase() : key === 'sla' ? a.sla.percent : key === 'csat' ? a.csat.average : a[key];
     return v ?? (agentSort.desc ? -Infinity : Infinity);
   };
-  const rows = d.agents.filter((a: any) => !q || a.name.toLowerCase().includes(q)).sort((a: any, b: any) => {
-    const x = sortVal(a, agentSort.key), y = sortVal(b, agentSort.key);
-    return (x < y ? -1 : x > y ? 1 : 0) * (agentSort.desc ? -1 : 1);
-  });
+  const rows = d.agents
+    .filter((a: any) => !q || a.name.toLowerCase().includes(q))
+    .filter((a: any) => agentFilter === 'all' || agentStatus(a) === agentFilter)
+    .sort((a: any, b: any) => {
+      const x = sortVal(a, agentSort.key), y = sortVal(b, agentSort.key);
+      return (x < y ? -1 : x > y ? 1 : 0) * (agentSort.desc ? -1 : 1);
+    });
   const lowerBetter = ['name', 'firstResponseAverageSeconds', 'averageResponseSeconds', 'loggedInAt', 'awaySeconds'];
   const th = (key: string, label: string, hint?: string) => h('th', {
     class: 'sortable', title: hint ?? 'Sort', 'aria-sort': agentSort.key === key ? (agentSort.desc ? 'descending' : 'ascending') : 'none',
     onclick: () => { agentSort = { key, desc: agentSort.key === key ? !agentSort.desc : !lowerBetter.includes(key) }; render(); },
   }, label, agentSort.key === key ? (agentSort.desc ? ' ↓' : ' ↑') : '');
   const open = (id: string) => { an.profile = id; render(); };
-  const search = h('input', {
-    type: 'search', placeholder: 'Search agents', value: an.search, 'aria-label': 'Search agents', class: 'an-search',
-    oninput: (e: Event) => {
-      const input = e.target as HTMLInputElement;
-      an.search = input.value;
-      const pos = input.selectionStart;
-      render().then(() => { const s = document.querySelector('.an-search') as HTMLInputElement | null; s?.focus(); s?.setSelectionRange(pos, pos); });
-    },
-  });
+
+  // Summary cards for the whole team.
+  const t = d.team;
+  const change = t.resolved - t.previousResolved;
+  const target = d.targets.firstResponseMinutes * 60;
+  const card = (label: string, value: HTMLElement | string, note: HTMLElement | null, hint: string) =>
+    h('div', { class: 'an-card', title: hint }, h('div', { class: 'an-card-label' }, label), h('div', { class: 'an-card-value' }, value), note);
+  const cards = h('div', { class: 'an-cards' },
+    card('Handled', String(t.resolved),
+      h('div', { class: 'an-card-note' }, change === 0 ? `same as ${previousText()}` : `${change > 0 ? '+' : '−'}${Math.abs(change)} vs ${previousText()}`),
+      `Conversations resolved by the team. ${t.previousResolved} in ${previousText()} (up to the same time of day).`),
+    card('Avg first response', t.firstResponseAverageSeconds === null ? '—' : duration(t.firstResponseAverageSeconds),
+      t.firstResponseAverageSeconds === null ? null : t.firstResponseAverageSeconds > target
+        ? h('div', { class: 'an-card-note bad' }, `above ${duration(target)} target`)
+        : h('div', { class: 'an-card-note good' }, `within ${duration(target)} target`),
+      `Average wait for the team's first replies, ${t.firstResponses} in all. The target is set in Settings.`),
+    card('Avg response time', t.averageResponseSeconds === null ? '—' : duration(t.averageResponseSeconds), null,
+      `Average wait for all the team's replies, first and later ones, ${t.responses} in all.`),
+    card('Agents online', h('span', {}, String(t.signedInNow), h('span', { class: 'an-card-of' }, ` of ${t.members}`)), null,
+      'Agents with the inbox open right now, out of everyone on the team.'));
+
+  const searchBox = h('label', { class: 'an-search-box' }, icon('search'),
+    h('input', {
+      type: 'search', placeholder: 'Search agents', value: an.search, 'aria-label': 'Search agents', class: 'an-search',
+      oninput: (e: Event) => {
+        const input = e.target as HTMLInputElement;
+        an.search = input.value;
+        const pos = input.selectionStart;
+        render().then(() => { const s = document.querySelector('.an-search') as HTMLInputElement | null; s?.focus(); s?.setSelectionRange(pos, pos); });
+      },
+    }));
+  const statusFilter = h('div', { class: 'segmented an-status', role: 'group', 'aria-label': 'Status' },
+    ...([['all', 'All'], ['available', 'Available'], ['away', 'Away'], ['offline', 'Offline']] as const).map(([k, label]) =>
+      h('button', { class: agentFilter === k ? 'on' : '', 'aria-pressed': String(agentFilter === k), onclick: () => { agentFilter = k; render(); } }, label)));
+  const exportBtn = h('button', { class: 'an-export', onclick: () => exportAgentsCsv(rows) }, icon('download'), 'Export CSV');
+
   const body = rows.length ? rows.map((a: any) => h('tr', {
     class: 'clickable', tabindex: '0', onclick: () => open(a.id), onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') open(a.id); },
   },
   h('td', {}, h('div', { class: 'row' }, avatar(a.name, 'sm'), h('span', { dir: 'auto' }, a.name),
-    h('span', { class: 'meta' }, a.removed ? 'removed' : a.available ? '● Available' : '○ Away'))),
+    h('span', { class: `meta status-${agentStatus(a)}` }, STATUS_TEXT[agentStatus(a)]))),
   h('td', { class: 'num' }, String(a.resolved)),
   h('td', { class: 'num', title: `Average of ${a.firstResponses} first replies` }, duration(a.firstResponseAverageSeconds)),
   h('td', { class: 'num', title: `Average of ${a.responses} replies` }, duration(a.averageResponseSeconds)),
@@ -1256,9 +1329,9 @@ async function agentsTableView() {
       th('ticketsCreated', 'Tickets', 'Tickets they created'))),
     h('tbody', {}, ...body)));
   return h('div', { class: 'page dashboard analytics' },
-    analyticsTabs(), analyticsFilters(d, false),
+    analyticsTabs(), analyticsFilters(d, false, exportBtn), cards,
     h('section', { class: 'card stack' },
-      h('div', { class: 'row between' }, h('h3', {}, `Agents, ${rangeText()}`), search),
+      h('div', { class: 'an-table-head' }, h('h3', {}, `Agents · ${rangeText()}`), h('div', { class: 'grow' }), searchBox, statusFilter),
       table,
       h('p', { class: 'meta' }, `Each reply and resolution counts for the person who gave it. Log in and Log out are recorded from ${d.presenceTrackedSince ? when(d.presenceTrackedSince) : 'now on'}. Click an agent to see their full profile.`)));
 }

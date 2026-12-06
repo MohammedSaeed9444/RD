@@ -99,7 +99,20 @@ export class AnalyticsService {
           ...this.session(ctx, ctx.window, m.id),
           ticketsCreated: tickets.get(m.id) ?? 0,
         }));
-      return { ...this.header(ctx, period), apps: await this.apps(tx), agents: rows };
+      // The summary cards above the table: the whole team, and the period just before for comparison.
+      const prev = await this.facts(tx, ctx, ctx.previous, filters);
+      const team = this.totals(cur, ctx, ctx.window, null);
+      const before = this.totals(prev, ctx, ctx.previous, null);
+      const current = rows.filter((r) => !r.removed);
+      return {
+        ...this.header(ctx, period), apps: await this.apps(tx), agents: rows,
+        team: {
+          resolved: team.resolved, previousResolved: before.resolved,
+          firstResponseAverageSeconds: team.firstResponseAverageSeconds, firstResponses: team.firstResponses,
+          averageResponseSeconds: team.averageResponseSeconds, responses: team.responses,
+          signedInNow: current.filter((r) => r.signedInNow).length, members: current.length,
+        },
+      };
     });
   }
 

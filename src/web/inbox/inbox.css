@@ -411,3 +411,25 @@ table.convs td:first-child { max-width: 180px; overflow: hidden; text-overflow: 
 .sidebar .logout-btn:hover { color: var(--red); background: var(--red-soft); }
 .sidebar .side-me { width: 40px; height: 40px; display: grid; place-items: center; }
 .bubble-row.pending .msg { opacity: .7; }
+
+/* Analytics → Agents: summary cards, Export CSV, and the table's search and status filter. */
+.an-export { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; font-weight: 500; }
+.an-export .ico { width: 16px; height: 16px; }
+.an-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 900px) { .an-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.an-card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 6px; box-shadow: var(--shadow); }
+.an-card-label { color: var(--muted); font-size: 13.5px; }
+.an-card-value { font-size: 30px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.an-card-of { font-size: 17px; font-weight: 400; color: var(--muted); }
+.an-card-note { font-size: 13px; color: var(--muted); }
+.an-card-note.bad { color: var(--red); }
+.an-card-note.good { color: var(--green); }
+.an-table-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.an-table-head h3 { margin: 0; font-size: 17px; }
+.an-search-box { position: relative; display: inline-flex; align-items: center; }
+.an-search-box > span { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); display: flex; color: var(--muted); pointer-events: none; }
+.an-search-box .ico { width: 15px; height: 15px; }
+.an-search-box .an-search { padding-left: 32px; width: 260px; }
+.an-status button { padding: 6px 14px; }
+.status-available { color: var(--green); }
+.status-offline, .status-removed { color: var(--muted); }

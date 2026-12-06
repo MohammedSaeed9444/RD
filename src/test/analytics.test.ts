@@ -196,6 +196,15 @@ describe('analytics', () => {
     assert.equal(r.averageResponseSeconds, r.firstResponseAverageSeconds);
     assert.equal(r.responses, 1);
 
+    // The summary cards above the table: the team's figures and who is online now.
+    const team = (await req('GET', `/v1/analytics/agents?${q()}`, { token: owner.token })).body.team;
+    assert.equal(team.firstResponses, 1);
+    assert.equal(team.firstResponseAverageSeconds, r.firstResponseAverageSeconds);
+    assert.equal(team.averageResponseSeconds, r.averageResponseSeconds);
+    assert.equal(team.signedInNow, 0, 'Noor signed out and the owner never opened the inbox');
+    assert.ok(team.members >= 2);
+    assert.equal(typeof team.previousResolved, 'number');
+
     // Reopening the inbox straight away continues the same session.
     const tab3 = inboxTab(noor.token);
     await new Promise<void>((res) => tab3.on('connect', () => res()));
