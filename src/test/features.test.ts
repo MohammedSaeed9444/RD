@@ -288,6 +288,23 @@ describe('inbox details', () => {
     assert.equal(filtered.body.length, 0);
   });
 
+  test('the list says who is owed a reply: never answered, or written again since the reply', async () => {
+    const session = await customer('dot-1');
+    const conv = await startChat(session, 'Hello?', 'dot-0001');
+    const state = async () => (await req('GET', '/v1/conversations?status=open', { token: owner.token })).body
+      .find((c: any) => c.id === conv).replyState;
+    assert.equal(await state(), 'unanswered');
+    await req('POST', `/v1/conversations/${conv}/messages`, { token: owner.token, body: { body: 'Internal note', isInternal: true } });
+    assert.equal(await state(), 'unanswered', 'an internal note is not a reply');
+    await req('POST', `/v1/conversations/${conv}/messages`, { token: owner.token, body: { body: 'Hi, how can I help?' } });
+    assert.equal(await state(), null);
+    await sleep(5);
+    await req('POST', `/v1/widget/conversations/${conv}/messages`, { token: session, body: { body: 'One more thing', clientMessageId: 'dot-0002' } });
+    assert.equal(await state(), 'awaiting_reply');
+    await req('POST', `/v1/conversations/${conv}/messages`, { token: owner.token, body: { body: 'Sure' } });
+    assert.equal(await state(), null);
+  });
+
   test('agents edit contact details; the browser\'s language and time zone are recorded', async () => {
     const s = await widgetSession(req, widgetKey, {
       identityToken: identityToken(key, widgetKey, { sub: 'contact-1', name: 'Wael' }),

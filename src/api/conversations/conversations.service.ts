@@ -242,6 +242,10 @@ export class ConversationsService {
       `select c.*, cu.name as customer_name, cu.email as customer_email, cu.kind as customer_kind,
          a.name as app_name, lm.sender_type as last_sender, lm.created_at as last_at,
          lm.body as last_body,
+         -- Who is owed a reply: the customer has written since the team last answered.
+         case when rs.last_customer_at is null or rs.last_customer_at < coalesce(rs.last_agent_at, '-infinity') then null
+              when rs.last_agent_at is null then 'unanswered'
+              else 'awaiting_reply' end as reply_state,
          (select count(*)::int from tickets t where t.conversation_id = c.id and t.status not in ('resolved', 'closed')) as open_tickets,
          (select coalesce(json_agg(json_build_object('id', l.id, 'name', l.name, 'color', l.color) order by l.name), '[]')
             from conversation_labels cl join labels l on l.id = cl.label_id where cl.conversation_id = c.id) as labels,
@@ -252,6 +256,9 @@ export class ConversationsService {
        left join lateral (select sender_type, created_at, body from messages m
                           where m.conversation_id = c.id and not m.is_internal
                           order by m.created_at desc limit 1) lm on true
+       left join lateral (select max(created_at) filter (where sender_type = 'customer') as last_customer_at,
+                                 max(created_at) filter (where sender_type = 'agent') as last_agent_at
+                          from messages m where m.conversation_id = c.id and not m.is_internal and m.deleted_at is null) rs on true
        where ($1::conversation_status is null or c.status = $1)
          and ($2::text is null or ($2 = 'me' and c.assignee_id = $3) or ($2 = 'unassigned' and c.assignee_id is null))
          and ($4::text is null or exists (select 1 from messages m where m.conversation_id = c.id
@@ -265,6 +272,7 @@ export class ConversationsService {
       appName: r.app_name,
       lastMessage: r.last_body,
       lastSender: r.last_sender,
+      replyState: r.reply_state as 'unanswered' | 'awaiting_reply' | null,
       lastAt: r.last_at,
       openTickets: r.open_tickets,
       labels: r.labels,

@@ -301,6 +301,17 @@ function viewParams(): URLSearchParams {
   return p;
 }
 
+const REPLY_DOTS: Record<string, string> = {
+  unanswered: 'Not answered yet',
+  awaiting_reply: 'Customer wrote again after your reply',
+};
+
+/** Red: the team has not answered yet. Amber: answered, but the customer has written since. */
+function replyDot(state: string | null | undefined) {
+  if (!state || !REPLY_DOTS[state]) return null;
+  return h('span', { class: `reply-dot ${state}`, title: REPLY_DOTS[state], role: 'img', 'aria-label': REPLY_DOTS[state] });
+}
+
 async function conversationsView() {
   const [list, c, appList] = await Promise.all([
     call<any[]>('GET', `/v1/conversations?${viewParams()}`),
@@ -323,7 +334,9 @@ async function conversationsView() {
   avatar(customerName(cv.customer)),
   h('div', { class: 'item-body' },
     h('div', { class: 'row between' },
-      h('strong', { class: 'name', dir: 'auto' }, customerName(cv.customer)),
+      h('div', { class: 'name-line' },
+        replyDot(cv.replyState),
+        h('strong', { class: 'name', dir: 'auto' }, customerName(cv.customer))),
       h('span', { class: 'time' }, ago(cv.lastAt ?? cv.lastMessageAt))),
     h('div', { class: 'preview', dir: 'auto' }, cv.lastMessage ?? ''),
     h('div', { class: 'row between' },
