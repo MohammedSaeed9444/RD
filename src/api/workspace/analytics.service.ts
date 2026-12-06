@@ -85,6 +85,7 @@ export class AnalyticsService {
       const ctx = await this.context(tx, period);
       const cur = await this.facts(tx, ctx, ctx.window, filters);
       const openNow = await this.openNow(tx);
+      const tickets = await this.ticketsCreated(tx, ctx.window, filters);
       const active = new Set<string>();
       for (const c of cur) {
         c.handledBy.forEach((id) => active.add(id));
@@ -95,6 +96,8 @@ export class AnalyticsService {
         .map((m) => ({
           id: m.id, name: m.name, role: m.role, available: m.available, removed: m.removed, openNow: openNow.get(m.id) ?? 0,
           ...this.totals(cur, ctx, ctx.window, m.id),
+          ...this.session(ctx, ctx.window, m.id),
+          ticketsCreated: tickets.get(m.id) ?? 0,
         }));
       return { ...this.header(ctx, period), apps: await this.apps(tx), agents: rows };
     });
@@ -110,6 +113,7 @@ export class AnalyticsService {
       const cur = await this.facts(tx, ctx, ctx.window, f);
       const prev = await this.facts(tx, ctx, ctx.previous, f);
       const openNow = await this.openNow(tx);
+      const tickets = await this.ticketsCreated(tx, ctx.window, filters);
       const involved = cur.filter((c) => c.handledBy.has(userId) || c.firstReply?.by === userId
         || c.resolves.some((r) => r.by === userId) || c.rating?.by === userId
         || c.transfers.some((t) => t.from === userId || t.to === userId)
@@ -118,7 +122,10 @@ export class AnalyticsService {
       return {
         ...this.header(ctx, period),
         apps: await this.apps(tx),
-        agent: { id: member.id, name: member.name, role: member.role, available: member.available, removed: member.removed, openNow: openNow.get(userId) ?? 0 },
+        agent: {
+          id: member.id, name: member.name, role: member.role, available: member.available, removed: member.removed, openNow: openNow.get(userId) ?? 0,
+          ...this.session(ctx, ctx.window, userId), ticketsCreated: tickets.get(userId) ?? 0,
+        },
         totals: this.totals(cur, ctx, ctx.window, userId),
         previous: this.totals(prev, ctx, ctx.previous, userId),
         daily: this.daily(cur, ctx, userId),
@@ -158,8 +165,16 @@ export class AnalyticsService {
       [new Date(to)])).rows) {
       (availability.get(r.user_id) ?? availability.set(r.user_id, []).get(r.user_id)!).push({ at: ms(r.created_at), available: r.available });
     }
+    // Inbox connected / disconnected, for Log in and Log out.
+    const presence = new Map<string, Array<{ at: number; online: boolean }>>();
+    for (const r of (await tx.query(
+      'select user_id, online, created_at from member_presence_events where created_at < $1 order by user_id, created_at, id',
+      [new Date(to)])).rows) {
+      (presence.get(r.user_id) ?? presence.set(r.user_id, []).get(r.user_id)!).push({ at: ms(r.created_at), online: r.online });
+    }
+    const presenceSince = (await tx.query('select min(created_at) as since from member_presence_events')).rows[0].since as string | null;
     return {
-      availability,
+      availability, presence, presenceSince,
       timeZone, members,
       businessHours: (w.business_hours ?? null) as BusinessHours | null,
       clock: businessClock(w.business_hours),
@@ -182,6 +197,7 @@ export class AnalyticsService {
         businessHours: ctx.businessHours ? ctx.businessHours.timezone : null,
       },
       agentAnalyticsEnabled: ctx.agentAnalyticsEnabled,
+      presenceTrackedSince: ctx.presenceSince,
       generatedAt: new Date().toISOString(),
     };
   }
@@ -194,6 +210,46 @@ export class AnalyticsService {
     const rows = (await tx.query(
       `select assignee_id, count(*)::int as n from conversations where status = 'open' and assignee_id is not null group by assignee_id`)).rows;
     return new Map<string, number>(rows.map((r) => [r.assignee_id, r.n]));
+  }
+
+  /** Tickets each member created in the period. */
+  private async ticketsCreated(tx: Tx, w: Window, filters: Filters) {
+    const rows = (await tx.query(
+      `select t.created_by, count(*)::int as n from tickets t
+       where t.created_by is not null and t.created_at >= $1 and t.created_at < $2
+         and ($3::uuid is null or exists (select 1 from conversations c where c.id = t.conversation_id and c.app_id = $3))
+       group by t.created_by`, [new Date(w.from), new Date(w.to), filters.appId ?? null])).rows;
+    return new Map<string, number>(rows.map((r) => [r.created_by, r.n]));
+  }
+
+  /**
+   * First log in and last log out touching the period, and the time spent Away
+   * while signed in. A session that began before the period shows its real start;
+   * one still going has no log out yet.
+   */
+  private session(ctx: Awaited<ReturnType<AnalyticsService['context']>>, w: Window, userId: string) {
+    const now = Date.now();
+    const sessions: Array<[number, number | null]> = [];
+    for (const e of ctx.presence.get(userId) ?? []) {
+      const open = sessions[sessions.length - 1];
+      if (e.online && (!open || open[1] !== null)) sessions.push([e.at, null]);
+      else if (!e.online && open && open[1] === null) open[1] = e.at;
+    }
+    const touching = sessions.filter(([a, b]) => a < w.to && (b ?? now) > w.from);
+    const away = (ctx.availability.get(userId) ?? []).map((r, i, all) => [r.at, all[i + 1]?.at ?? now, r.available] as const)
+      .filter(([, , available]) => !available);
+    let awaySeconds = 0;
+    for (const [a, b] of touching) {
+      const s0 = Math.max(a, w.from), s1 = Math.min(b ?? now, w.to);
+      for (const [x, y] of away) awaySeconds += Math.max(0, Math.min(s1, y) - Math.max(s0, x));
+    }
+    const last = touching[touching.length - 1];
+    return {
+      loggedInAt: touching.length ? new Date(touching[0][0]).toISOString() : null,
+      loggedOutAt: last && last[1] !== null ? new Date(last[1]).toISOString() : null,
+      signedInNow: !!last && last[1] === null,
+      awaySeconds: touching.length ? Math.round(awaySeconds / 1000) : null,
+    };
   }
 
   private async reasons(tx: Tx, w: Window, filters: Filters) {
@@ -350,10 +406,12 @@ export class AnalyticsService {
       }
       if (c.rating && mine(c.rating.by)) ratings.push(c.rating.rating);
     }
+    const mean = (xs: number[]) => (xs.length ? Math.round(xs.reduce((x, y) => x + y, 0) / xs.length) : null);
     const met = sla.firstResponse.met + sla.resolution.met, measured = sla.firstResponse.measured + sla.resolution.measured;
     return {
       newConversations, handled, resolved,
-      firstResponseSeconds: median(first), firstResponses: first.length,
+      firstResponseSeconds: median(first), firstResponses: first.length, firstResponseAverageSeconds: mean(first),
+      averageResponseSeconds: mean([...first, ...next]), responses: first.length + next.length,
       nextResponseSeconds: median(next), nextResponses: next.length,
       resolutionSeconds: median(resolution),
       sla: { percent: percent(met, measured), met, measured, firstResponse: sla.firstResponse, resolution: sla.resolution },

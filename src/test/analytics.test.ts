@@ -1,8 +1,9 @@
 // Performance analytics: KPIs for a period, per-agent figures and profiles.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
+import { io } from 'socket.io-client';
 import { businessClock } from '../api/workspace/business-hours';
-import { Api, TestEnv, api, createWebApp, identityToken, signupWorkspace, startTestEnv, widgetSession } from './helpers';
+import { Api, TestEnv, api, createWebApp, identityToken, signupWorkspace, sleep, startTestEnv, widgetSession } from './helpers';
 
 let env: TestEnv;
 let req: Api;
@@ -11,7 +12,14 @@ before(async () => {
   env = await startTestEnv();
   req = api(env.url);
 });
-after(async () => env?.close());
+/** Inbox connections a test opened; closed even when it fails, so the run can end. */
+const openSockets: Array<{ disconnect(): void }> = [];
+after(async () => { for (const s of openSockets) s.disconnect(); await env?.close(); });
+const inboxTab = (token: string) => {
+  const s = io(env.url, { path: '/rt', auth: { agentToken: token }, transports: ['websocket'], forceNew: true });
+  openSockets.push(s);
+  return s;
+};
 
 const today = () => new Date().toISOString().slice(0, 10);
 const q = (extra = '') => `from=${today()}&to=${today()}&tz=UTC${extra}`;
@@ -122,6 +130,76 @@ describe('analytics', () => {
     const theirs = (await req('GET', `/v1/analytics/overview?${q()}`, { token: other.token })).body;
     assert.equal(theirs.totals.newConversations, 0);
     assert.equal((await req('GET', `/v1/analytics/agents/${ali.user.id}?${q()}`, { token: other.token })).status, 404);
+  });
+
+  test('agents table: log in, away, log out, tickets and average response times', async () => {
+    const owner = await signupWorkspace(req, 'Shiftlog');
+    await req('PATCH', '/v1/workspace', { token: owner.token, body: { autoAssign: false } });
+    const app = await createWebApp(req, owner.token);
+    const inv = await req('POST', '/v1/invitations', { token: owner.token, body: { email: `noor-${Date.now()}@example.com`, role: 'agent' } });
+    const noor = (await req('POST', '/v1/auth/accept-invite', { body: { token: inv.body.devToken, name: 'Noor', password: 'a long enough password' } })).body;
+    const row = async () => (await req('GET', `/v1/analytics/agents?${q()}`, { token: owner.token })).body.agents.find((a: any) => a.id === noor.user.id);
+    const presence = async () => (await env.system.query(
+      'select online from member_presence_events where user_id = $1 order by id', [noor.user.id])).rows.map((r) => r.online);
+
+    assert.equal((await row()).loggedInAt, null, 'never signed in');
+
+    // Opening the inbox signs her in; a second tab changes nothing.
+    const tab1 = inboxTab(noor.token);
+    await new Promise<void>((r) => tab1.on('connect', () => r()));
+    const tab2 = inboxTab(noor.token);
+    await new Promise<void>((r) => tab2.on('connect', () => r()));
+    await sleep(300);
+    assert.deepEqual(await presence(), [true]);
+    let r = await row();
+    assert.ok(r.loggedInAt);
+    assert.equal(r.signedInNow, true);
+    assert.equal(r.loggedOutAt, null);
+
+    // Twenty minutes Away while signed in.
+    await env.system.query(`update member_presence_events set created_at = now() - interval '1 hour' where user_id = $1`, [noor.user.id]);
+    const backdate = (ago: string) => env.system.query(
+      `update member_availability_events set created_at = now() - interval '${ago}' where id = (select max(id) from member_availability_events where user_id = $1)`, [noor.user.id]);
+    await req('POST', '/v1/me/availability', { token: noor.token, body: { available: true } });
+    await backdate('2 hours');
+    await req('POST', '/v1/me/availability', { token: noor.token, body: { available: false } });
+    await env.system.query(
+      `update member_availability_events set created_at = now() - interval '30 minutes' where id = (select max(id) from member_availability_events where user_id = $1)`, [noor.user.id]);
+    await req('POST', '/v1/me/availability', { token: noor.token, body: { available: true } });
+    await env.system.query(
+      `update member_availability_events set created_at = now() - interval '10 minutes' where id = (select max(id) from member_availability_events where user_id = $1)`, [noor.user.id]);
+
+    // She answers one chat after 30 seconds and creates a ticket.
+    const s = await widgetSession(req, app.app.widgetKey, { identityToken: identityToken(app.signingKey, app.app.widgetKey, { sub: `noor-c-${Date.now()}` }) });
+    const conv = (await req('POST', '/v1/widget/conversations', { token: s.body.sessionToken, body: { body: 'hello', clientMessageId: 'noor-msg-1' } })).body.conversation.id;
+    await env.system.query(`update conversations set created_at = now() - interval '30 seconds' where id = $1`, [conv]);
+    await req('POST', `/v1/conversations/${conv}/messages`, { token: noor.token, body: { body: 'Hi' } });
+    assert.equal((await req('POST', '/v1/tickets', { token: noor.token, body: { title: 'Refund', conversationId: conv } })).status, 201);
+
+    // Closing both tabs signs her out.
+    tab1.disconnect();
+    await sleep(200);
+    assert.deepEqual(await presence(), [true], 'one tab still open');
+    tab2.disconnect();
+    await sleep(300);
+    assert.deepEqual(await presence(), [true, false]);
+
+    r = await row();
+    assert.equal(r.signedInNow, false);
+    assert.ok(r.loggedOutAt && r.loggedOutAt > r.loggedInAt);
+    assert.ok(Math.abs(r.awaySeconds - 1200) <= 5, `about twenty minutes away, got ${r.awaySeconds}`);
+    assert.equal(r.ticketsCreated, 1);
+    assert.ok(r.firstResponseAverageSeconds >= 29 && r.firstResponseAverageSeconds <= 40, String(r.firstResponseAverageSeconds));
+    assert.equal(r.averageResponseSeconds, r.firstResponseAverageSeconds);
+    assert.equal(r.responses, 1);
+
+    // Reopening the inbox straight away continues the same session.
+    const tab3 = inboxTab(noor.token);
+    await new Promise<void>((res) => tab3.on('connect', () => res()));
+    await sleep(300);
+    assert.deepEqual(await presence(), [true]);
+    tab3.disconnect();
+    await sleep(200);
   });
 
   test('refuses bad periods', async () => {

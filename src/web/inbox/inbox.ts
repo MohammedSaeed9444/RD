@@ -914,12 +914,12 @@ const an = { preset: '7d' as Preset, ...presetRange('7d'), agent: '', app: '', t
 let dashboardTimer: number | undefined;
 let agentSort: { key: string; desc: boolean } = { key: 'handled', desc: true };
 
-/** "45s", "3m", "1h 20m", "2d 4h". */
+/** "45s", "4m 12s", "1h 20m", "2d 4h". */
 function duration(sec: number | null | undefined): string {
   if (sec === null || sec === undefined) return '—';
   if (sec < 60) return `${sec}s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m${sec % 60 ? ` ${sec % 60}s` : ''}`;
   const m = Math.round(sec / 60);
-  if (m < 60) return `${m}m`;
   const hrs = Math.floor(m / 60);
   if (hrs < 48) return `${hrs}h${m % 60 ? ` ${m % 60}m` : ''}`;
   return `${Math.floor(hrs / 24)}d ${hrs % 24}h`;
@@ -945,6 +945,20 @@ function openConversation(id: string) {
 
 const myAnalyticsOnly = () => auth!.role === 'agent';
 const shortDate = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+/** "4:10 PM" on the period's only day; with the date otherwise ("Dec 5, 4:10 PM"). */
+function timeOfDay(iso: string | null) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  const sameDay = an.from === an.to && localDay(d) === an.from;
+  return sameDay ? clock(iso) : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+/** Away time as "39 min" or "1 h 20 min". */
+function awayText(sec: number | null | undefined) {
+  if (sec === null || sec === undefined) return '—';
+  const m = Math.round(sec / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+}
+const logOutText = (a: any) => (a.signedInNow ? 'Signed in now' : timeOfDay(a.loggedOutAt));
 const rangeText = () => (an.from === an.to ? shortDate(an.from) : `${shortDate(an.from)} – ${shortDate(an.to)}`);
 
 function analyticsQuery(withAgent: boolean) {
@@ -1171,7 +1185,7 @@ async function agentsTableView() {
     const x = sortVal(a, agentSort.key), y = sortVal(b, agentSort.key);
     return (x < y ? -1 : x > y ? 1 : 0) * (agentSort.desc ? -1 : 1);
   });
-  const lowerBetter = ['name', 'firstResponseSeconds', 'nextResponseSeconds', 'resolutionSeconds', 'reopenRate'];
+  const lowerBetter = ['name', 'firstResponseAverageSeconds', 'averageResponseSeconds', 'loggedInAt', 'awaySeconds'];
   const th = (key: string, label: string, hint?: string) => h('th', {
     class: 'sortable', title: hint ?? 'Sort', 'aria-sort': agentSort.key === key ? (agentSort.desc ? 'descending' : 'ascending') : 'none',
     onclick: () => { agentSort = { key, desc: agentSort.key === key ? !agentSort.desc : !lowerBetter.includes(key) }; render(); },
@@ -1191,32 +1205,31 @@ async function agentsTableView() {
   },
   h('td', {}, h('div', { class: 'row' }, avatar(a.name, 'sm'), h('span', { dir: 'auto' }, a.name),
     h('span', { class: 'meta' }, a.removed ? 'removed' : a.available ? '● Available' : '○ Away'))),
-  h('td', { class: 'num' }, String(a.handled)), h('td', { class: 'num' }, String(a.resolved)),
-  h('td', { class: 'num' }, duration(a.firstResponseSeconds)), h('td', { class: 'num' }, duration(a.nextResponseSeconds)),
-  h('td', { class: 'num' }, duration(a.resolutionSeconds)),
-  h('td', { class: 'num', title: `${a.sla.met} of ${a.sla.measured}` }, a.sla.percent === null ? '—' : `${a.sla.percent}%`),
-  h('td', { class: 'num' }, a.csat.count ? `${a.csat.average} (${a.csat.count})` : '—'),
-  h('td', { class: 'num', title: `${a.reopened} of ${a.resolves}` }, a.reopenRate === null ? '—' : `${a.reopenRate}%`),
-  h('td', { class: 'num' }, `${a.transfersIn} / ${a.transfersOut}`),
-  h('td', { class: 'num' }, duration(a.availableSeconds)), h('td', { class: 'num' }, String(a.openNow))))
-    : [h('tr', {}, h('td', { colspan: '12', class: 'meta' }, 'No agents match.'))];
+  h('td', { class: 'num' }, String(a.resolved)),
+  h('td', { class: 'num', title: `Average of ${a.firstResponses} first replies` }, duration(a.firstResponseAverageSeconds)),
+  h('td', { class: 'num', title: `Average of ${a.responses} replies` }, duration(a.averageResponseSeconds)),
+  h('td', { class: 'num' }, timeOfDay(a.loggedInAt)),
+  h('td', { class: 'num' }, awayText(a.awaySeconds)),
+  h('td', { class: 'num' }, a.signedInNow ? h('span', { class: 'signed-in' }, 'Signed in now') : timeOfDay(a.loggedOutAt)),
+  h('td', { class: 'num' }, String(a.ticketsCreated))))
+    : [h('tr', {}, h('td', { colspan: '8', class: 'meta' }, 'No agents match.'))];
   const table = h('div', { class: 'table-scroll' }, h('table', { class: 'agents' },
     h('thead', {}, h('tr', {},
-      th('name', 'Agent'), th('handled', 'Handled', 'Conversations they replied in'), th('resolved', 'Resolved'),
-      th('firstResponseSeconds', 'First response', 'Median wait for the first replies they sent'),
-      th('nextResponseSeconds', 'Later replies', 'Median wait for their later replies'),
-      th('resolutionSeconds', 'Resolution', 'Median time from first message to their resolution'),
-      th('sla', 'SLA', 'Targets met in the checks credited to them'), th('csat', 'Rating', 'Average rating, with the number of ratings'),
-      th('reopenRate', 'Reopened', 'Share of their resolutions that the customer reopened'),
-      th('transfers', 'Transfers', 'Conversations passed to them / from them'),
-      th('availableSeconds', 'Available'), th('openNow', 'Open now'))),
+      th('name', 'Agent'),
+      th('resolved', 'Handled', 'Conversations they resolved'),
+      th('firstResponseAverageSeconds', 'First response', 'Average wait for the first replies they sent. Automated messages do not count.'),
+      th('averageResponseSeconds', 'Average response time', 'Average wait for all their replies, first and later ones'),
+      th('loggedInAt', 'Log in', 'When their inbox first connected'),
+      th('awaySeconds', 'Away', 'Time switched to Away while signed in'),
+      th('loggedOutAt', 'Log out', 'When their inbox last disconnected: signing out or closing it'),
+      th('ticketsCreated', 'Tickets', 'Tickets they created'))),
     h('tbody', {}, ...body)));
   return h('div', { class: 'page dashboard analytics' },
     analyticsTabs(), analyticsFilters(d, false),
     h('section', { class: 'card stack' },
       h('div', { class: 'row between' }, h('h3', {}, `Agents, ${rangeText()}`), search),
       table,
-      h('p', { class: 'meta' }, 'Each reply, resolution and rating counts for the person who gave it, so shared conversations are split fairly. Click an agent to see their profile.')));
+      h('p', { class: 'meta' }, `Each reply and resolution counts for the person who gave it. Log in and Log out are recorded from ${d.presenceTrackedSince ? when(d.presenceTrackedSince) : 'now on'}. Click an agent to see their full profile.`)));
 }
 
 async function agentProfileView(userId: string) {
@@ -1226,7 +1239,8 @@ async function agentProfileView(userId: string) {
   const head = h('section', { class: 'card an-profile-head' },
     avatar(a.name, 'lg'),
     h('div', { class: 'grow' }, h('h2', { dir: 'auto' }, a.name),
-      h('div', { class: 'meta' }, `${a.role[0].toUpperCase()}${a.role.slice(1)} · ${a.removed ? 'Removed from the team' : a.available ? '● Available' : '○ Away'} · ${a.openNow} open now`)),
+      h('div', { class: 'meta' }, `${a.role[0].toUpperCase()}${a.role.slice(1)} · ${a.removed ? 'Removed from the team' : a.available ? '● Available' : '○ Away'} · ${a.openNow} open now`),
+      h('div', { class: 'meta' }, `Log in ${timeOfDay(a.loggedInAt)} · Away ${awayText(a.awaySeconds)} · Log out ${logOutText(a)} · ${a.ticketsCreated} tickets created`)),
     h('span', { class: 'meta' }, rangeText()));
   const slaTag = (s: string | null) => (s ? h('span', { class: `sla-tag ${s}` }, s === 'met' ? 'Met' : 'Breached') : h('span', { class: 'meta' }, '—'));
   const openConv = (id: string) => openConversation(id);

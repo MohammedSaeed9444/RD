@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import {
-  ConnectedSocket, MessageBody, OnGatewayConnection, OnGatewayInit, SubscribeMessage, WebSocketGateway, WebSocketServer,
+  ConnectedSocket, MessageBody, OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit, SubscribeMessage, WebSocketGateway, WebSocketServer,
 } from '@nestjs/websockets';
 import { createAdapter } from '@socket.io/redis-adapter';
 import Redis from 'ioredis';
@@ -19,7 +19,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * Events are emitted only after the database transaction commits.
  */
 @WebSocketGateway({ path: '/rt', cors: { origin: true } })
-export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection {
+export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer() server!: Server;
   private readonly log = new Logger('Realtime');
 
@@ -30,6 +30,53 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection {
       const pub = new Redis(config.redisUrl);
       server.adapter(createAdapter(pub, pub.duplicate()));
       this.log.log('Using Redis adapter: events fan out across instances');
+    } else {
+      // One instance: every inbox connection died with the previous run, so close them.
+      this.closeStalePresence().catch((err) => this.log.error('presence clean-up failed', err as Error));
+    }
+  }
+
+  // ------------------------------------------------------------------ inbox presence (Log in / Log out)
+
+  private async closeStalePresence() {
+    await this.db.system(async (tx) => {
+      await tx.query(
+        `insert into member_presence_events (workspace_id, user_id, online)
+         select workspace_id, user_id, false from (
+           select distinct on (workspace_id, user_id) workspace_id, user_id, online
+           from member_presence_events order by workspace_id, user_id, id desc) last
+         where online`);
+    });
+  }
+
+  /** How many inbox tabs this member has open in this workspace, on any instance. */
+  private async openTabs(workspaceId: string, userId: string) {
+    return (await this.server.in(`agent:${userId}`).fetchSockets()).filter((s) => s.data?.workspaceId === workspaceId).length;
+  }
+
+  private async recordPresence(workspaceId: string, userId: string, online: boolean) {
+    await this.db.tenant(workspaceId, async (tx) => {
+      const last = (await tx.query(
+        `select id, online, created_at > now() - interval '2 minutes' as recent
+         from member_presence_events where user_id = $1 order by id desc limit 1`,
+        [userId])).rows[0];
+      if (last && last.online === online) return;
+      // Reconnecting straight after a reload or a dropped connection: keep the session going.
+      if (online && last && last.recent) {
+        await tx.query('delete from member_presence_events where id = $1', [last.id]);
+        return;
+      }
+      await tx.query('insert into member_presence_events (workspace_id, user_id, online) values ($1, $2, $3)', [workspaceId, userId, online]);
+    });
+  }
+
+  async handleDisconnect(socket: Socket) {
+    const d = socket.data as { kind?: string; workspaceId?: string; userId?: string };
+    if (d?.kind !== 'agent' || !d.workspaceId || !d.userId) return;
+    try {
+      if ((await this.openTabs(d.workspaceId, d.userId)) === 0) await this.recordPresence(d.workspaceId, d.userId, false);
+    } catch (err) {
+      this.log.error('presence failed', err as Error);
     }
   }
 
@@ -42,6 +89,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection {
         if (!agent) return socket.disconnect(true);
         socket.data = { kind: 'agent', ...agent };
         await socket.join([`ws:${agent.workspaceId}`, `agent:${agent.userId}`]);
+        if ((await this.openTabs(agent.workspaceId, agent.userId)) === 1) await this.recordPresence(agent.workspaceId, agent.userId, true);
         return;
       }
       if (auth.sessionToken) {
