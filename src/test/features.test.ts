@@ -338,7 +338,7 @@ describe('ticket details', () => {
     const conv = await startChat(await customer('ticket-fields-1'), 'My ride was charged twice', 'ticket-fields-0001');
     const reasons = (await req('GET', '/v1/contact-reasons', { token: owner.token })).body;
     const res = await req('POST', '/v1/tickets', { token: owner.token, body: {
-      conversationId: conv, contactReasonId: reasons[0].id, userType: 'driver', city: 'بغداد',
+      conversationId: conv, contactReasonId: reasons[0].id, userType: 'driver', city: 'Baghdad',
       description: 'Charged twice for one ride', rideId: 'R-4821', status: 'in_progress', customerRef: 'C-77', driverRef: 'D-12',
     } });
     assert.equal(res.status, 201);
@@ -346,7 +346,7 @@ describe('ticket details', () => {
     const t = (await req('GET', `/v1/tickets/${res.body.id}`, { token: owner.token })).body;
     assert.deepEqual(
       [t.contactReason, t.userType, t.city, t.description, t.rideId, t.status, t.customerRef, t.driverRef],
-      [reasons[0].name, 'driver', 'بغداد', 'Charged twice for one ride', 'R-4821', 'in_progress', 'C-77', 'D-12']);
+      [reasons[0].name, 'driver', 'Baghdad', 'Charged twice for one ride', 'R-4821', 'in_progress', 'C-77', 'D-12']);
     const found = (await req('GET', '/v1/tickets?q=R-4821', { token: owner.token })).body;
     assert.ok(found.some((x: any) => x.id === t.id), 'tickets can be found by ride ID');
   });
@@ -358,6 +358,8 @@ describe('ticket details', () => {
     assert.deepEqual([unknown.status, unknown.body.error], [400, 'unknown_reason']);
     const badUser = await req('POST', '/v1/tickets', { token: owner.token, body: { title: 'x', userType: 'passenger' } });
     assert.equal(badUser.status, 400);
+    const badCity = await req('POST', '/v1/tickets', { token: owner.token, body: { title: 'x', city: 'Erbil' } });
+    assert.equal(badCity.status, 400, 'only Baghdad, Basra and Mosul');
     const resolved = await req('POST', '/v1/tickets', { token: owner.token, body: { title: 'Already sorted', status: 'resolved' } });
     assert.equal(resolved.body.status, 'resolved');
     assert.ok(resolved.body.resolvedAt);

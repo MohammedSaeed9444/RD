@@ -786,6 +786,11 @@ function ticketRow(t: any) {
 
 type TicketPrefill = { userType?: 'driver' | 'customer'; customerRef?: string; driverRef?: string; city?: string };
 
+const CITIES = ['Baghdad', 'Basra', 'Mosul'];
+/** An app may send the city in Arabic or English; match it to one of the choices. */
+const CITY_NAMES: Record<string, string> = { baghdad: 'Baghdad', 'بغداد': 'Baghdad', basra: 'Basra', basrah: 'Basra', 'البصرة': 'Basra', 'بصرة': 'Basra', mosul: 'Mosul', 'الموصل': 'Mosul', 'موصل': 'Mosul' };
+const matchCity = (v: unknown) => (typeof v === 'string' ? CITY_NAMES[v.trim().toLowerCase()] : undefined);
+
 const TICKET_STATUSES: Array<[string, string]> = [['open', 'Open'], ['in_progress', 'In progress'], ['pending', 'Pending'], ['resolved', 'Resolved']];
 
 /** What a conversation tells us for a new ticket: who the person is, and their ID in the company's systems. */
@@ -797,7 +802,7 @@ function ticketPrefill(c: any): TicketPrefill {
   return {
     userType: isDriver ? 'driver' : 'customer',
     ...(isDriver ? { driverRef: ref } : { customerRef: ref }),
-    city: typeof attrs.city === 'string' ? attrs.city : undefined,
+    city: matchCity(attrs.city),
   };
 }
 
@@ -823,7 +828,8 @@ function newTicketForm(conversationId: string | null, prefill: TicketPrefill = {
   h('div', { class: 'tf-field full', role: 'radiogroup', 'aria-label': 'User' },
     h('span', { class: 'tf-label' }, 'User'),
     h('div', { class: 'seg' }, userType('driver', 'Driver'), userType('customer', 'Customer'))),
-  field('City', h('input', { name: 'city', value: prefill.city ?? '', maxlength: '100', dir: 'auto' }), 'full'),
+  field('City', h('select', { name: 'city' },
+    h('option', { value: '' }, 'Choose a city…'), ...CITIES.map((c) => h('option', { value: c, selected: c === prefill.city }, c))), 'full'),
   field('Note', h('textarea', { name: 'description', rows: '3', dir: 'auto', placeholder: 'What happened?' }), 'full'),
   field('Ride ID', h('input', { name: 'rideId', maxlength: '100' })),
   field('Status', h('select', { name: 'status' }, ...TICKET_STATUSES.map(([v, l]) => h('option', { value: v }, l)))),

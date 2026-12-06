@@ -23,7 +23,7 @@ export class TicketsController {
       status: z.enum(['open', 'in_progress', 'pending', 'resolved']).optional(),
       contactReasonId: uuid.optional(),
       userType: z.enum(['driver', 'customer']).optional(),
-      city: shortText,
+      city: z.enum(['Baghdad', 'Basra', 'Mosul']).optional(),
       rideId: shortText,
       customerRef: shortText,
       driverRef: shortText,
