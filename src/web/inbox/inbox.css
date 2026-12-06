@@ -349,8 +349,11 @@ table.agents td.num, table.agents th:not(:first-child) { text-align: right; font
 .seg-option input:focus-visible + span { outline: 2px solid var(--brand); outline-offset: 1px; }
 .tf-submit { grid-column: 1 / -1; }
 .side-card form button.tf-submit { height: 26px; background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
-.ticket-row { display: flex; flex-direction: column; gap: 4px; }
+.ticket-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .ticket-row + .ticket-row { padding-top: 8px; border-top: 1px solid var(--side-sep); }
+.ticket-no { flex: none; font-weight: 600; color: var(--side-blue); text-decoration: none; }
+.ticket-no:hover { text-decoration: underline; }
+.ticket-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ticket-row select { height: 22px; padding: 0 6px; border-radius: 5px; }
 /* Tickets page: the same form and the ticket's details, at full size. */
 .page .ticket-form { max-width: 560px; gap: 12px; }

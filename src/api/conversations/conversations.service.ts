@@ -289,8 +289,10 @@ export class ConversationsService {
       const customer = await tx.query('select id, kind, external_id, name, email, attributes, last_seen_at from customers where id = $1', [conv.customer_id]);
       const messages = await tx.query('select * from messages where conversation_id = $1 and deleted_at is null order by created_at limit 1000', [id]);
       const tickets = await tx.query(
-        `select id, number, title, status, priority, assignee_id, user_type as "userType", city, ride_id as "rideId"
-         from tickets where conversation_id = $1 order by created_at`, [id]);
+        `select t.id, t.number, t.title, t.status, t.priority, t.assignee_id, t.user_type as "userType", t.city, t.ride_id as "rideId",
+                cr.name as "contactReason"
+         from tickets t left join contact_reasons cr on cr.id = t.contact_reason_id
+         where t.conversation_id = $1 order by t.created_at`, [id]);
       const labels = await tx.query(
         'select l.id, l.name, l.color from conversation_labels cl join labels l on l.id = cl.label_id where cl.conversation_id = $1 order by l.name', [id]);
       const csat = await tx.query('select rating, comment, created_at from csat_responses where conversation_id = $1', [id]);

@@ -25,6 +25,12 @@ let view: 'conversations' | 'tickets' | 'dashboard' | 'settings' = 'conversation
 let ticketFilter = '';
 let selectedConv: string | null = null;
 let selectedTicket: string | null = null;
+// A link like /inbox#ticket=<id> opens straight on that ticket (used to open tickets in a new tab).
+const ticketLink = (id: string) => `/inbox#ticket=${id}`;
+{
+  const m = /^#ticket=([0-9a-f-]{36})$/i.exec(location.hash);
+  if (m) { view = 'tickets'; selectedTicket = m[1]; }
+}
 let members: Array<{ id: string; name: string; email: string; role: string; is_available: boolean }> = [];
 let labels: Array<{ id: string; name: string; color: string }> = [];
 let reasons: Array<{ id: string; name: string; usedLast30Days: number }> = [];
@@ -261,7 +267,7 @@ function themeButton() {
 function sidebar() {
   const me = members.find((m) => m.id === auth!.userId);
   const nav = (id: typeof view, label: string, ico: keyof typeof ICONS) =>
-    h('button', { class: 'nav', title: label, 'aria-label': label, 'aria-current': view === id ? 'page' : undefined, onclick: () => { view = id; render(); } }, icon(ico));
+    h('button', { class: 'nav', title: label, 'aria-label': label, 'aria-current': view === id ? 'page' : undefined, onclick: () => { view = id; if (location.hash) history.replaceState(null, '', location.pathname); render(); } }, icon(ico));
   return h('nav', { class: 'sidebar', 'aria-label': 'Main' },
     h('div', { class: 'logo', 'aria-hidden': 'true' }, icon('logo', true)),
     nav('conversations', 'Inbox', 'inbox'),
@@ -777,12 +783,11 @@ function ticketStatusControl(t: any) {
   ...ticketTargets[t.status].map((s) => h('option', { value: s }, `→ ${s.replace('_', ' ')}`)));
 }
 
+/** A past ticket in the conversation panel: its number, which opens the ticket in a new tab, and its reason. */
 function ticketRow(t: any) {
-  const facts = ticketFacts(t);
   return h('div', { class: 'ticket-row' },
-    h('div', { dir: 'auto' }, h('strong', {}, `#${t.number} `), t.title),
-    facts ? h('div', { class: 'meta', dir: 'auto' }, facts) : null,
-    h('div', { class: 'row' }, ticketStatusControl({ ...t, conversationId: t.conversation_id ?? t.conversationId })));
+    h('a', { class: 'ticket-no', href: ticketLink(t.id), target: '_blank', rel: 'noopener', title: `Open ticket #${t.number} in a new tab` }, `#${t.number}`),
+    h('span', { class: 'ticket-reason', dir: 'auto' }, t.contactReason ?? t.title));
 }
 
 type TicketPrefill = { userType?: 'driver' | 'customer'; customerRef?: string; driverRef?: string; city?: string };
