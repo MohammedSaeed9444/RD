@@ -410,3 +410,4 @@ table.convs td:first-child { max-width: 180px; overflow: hidden; text-overflow: 
 .signed-in { color: var(--green); font-weight: 600; white-space: nowrap; }
 .sidebar .logout-btn:hover { color: var(--red); background: var(--red-soft); }
 .sidebar .side-me { width: 40px; height: 40px; display: grid; place-items: center; }
+.bubble-row.pending .msg { opacity: .7; }

@@ -39,6 +39,8 @@ let replies: Array<{ id: string; title: string; shortcut: string; body: string; 
 let wsSettings: any = null;
 /** Unsent reply text per conversation, so live updates never wipe a draft. */
 const drafts = new Map<string, string>();
+/** Messages on their way to the server, per conversation: shown at once, replaced by the saved copy. */
+const sending = new Map<string, Array<{ key: string; body: string; isInternal: boolean; at: string }>>();
 /** Who is typing in which conversation: conversationId -> text. */
 const typingNow = new Map<string, { text: string; until: number }>();
 let typingEl: HTMLElement | null = null;
@@ -556,6 +558,17 @@ async function conversationDetail(id: string) {
   }
   entries.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   const thread = h('div', { class: 'thread', role: 'log', 'aria-label': 'Messages' }, ...entries.flatMap((e) => e.el));
+  const myName = memberName(auth!.userId);
+  const pendingBubble = (p: { body: string; isInternal: boolean }) => h('div', { class: 'bubble-row out pending' },
+    h('div', { class: 'bubble-col' },
+      h('div', { class: 'bubble-name' }, h('strong', { dir: 'auto' }, myName),
+        p.isInternal ? h('span', { class: 'note-tag' }, 'Private note') : null, h('time', {}, 'Sending…')),
+      h('div', { class: `msg ${p.isInternal ? 'internal' : 'agent'}`, dir: 'auto' }, p.body),
+      h('div', { class: 'bubble-meta' }, h('span', { class: 'ticks', title: 'Sending', 'aria-label': 'Sending' }, '◷'))),
+    avatar(myName, 'md'));
+  // Still sending (and not yet in the saved thread): keep showing it across redraws.
+  const saved = new Set(c.messages.map((m: any) => m.clientMessageId).filter(Boolean));
+  for (const p of sending.get(id) ?? []) if (!saved.has(p.key)) thread.append(pendingBubble(p));
   queueMicrotask(() => { thread.scrollTop = thread.scrollHeight; });
 
   // ---------------- composer: Reply / Private note tabs, Enter sends, Shift+Enter new line, "/" saved replies
@@ -593,10 +606,24 @@ async function conversationDetail(id: string) {
   const send = async () => {
     if (!text.value.trim() || closed) return;
     stopTyping();
+    // Show it straight away; the server's copy replaces it when saved.
+    const item = { key: crypto.randomUUID(), body: text.value, isInternal: composeMode === 'note', at: new Date().toISOString() };
+    sending.set(id, [...(sending.get(id) ?? []), item]);
+    text.value = '';
+    drafts.delete(id);
+    thread.append(pendingBubble(item));
+    thread.scrollTop = thread.scrollHeight;
+    const done = () => sending.set(id, (sending.get(id) ?? []).filter((x) => x.key !== item.key));
     try {
-      await call('POST', `/v1/conversations/${id}/messages`, { body: text.value, isInternal: composeMode === 'note', clientMessageId: crypto.randomUUID() });
-      drafts.delete(id);
-    } catch (err) { alert((err as Error).message); }
+      await call('POST', `/v1/conversations/${id}/messages`, { body: item.body, isInternal: item.isInternal, clientMessageId: item.key });
+      done();
+    } catch (err) {
+      done();
+      // Not sent: put the text back so nothing is lost.
+      drafts.set(id, `${item.body}${drafts.get(id) ? `
+${drafts.get(id)}` : ''}`);
+      alert(`Not sent: ${(err as Error).message}`);
+    }
     render();
   };
   text.addEventListener('input', () => {
