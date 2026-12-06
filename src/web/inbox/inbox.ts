@@ -481,24 +481,37 @@ async function conversationDetail(id: string) {
   type Entry = { at: string; el: HTMLElement[] };
   const entries: Entry[] = [];
   const lastAgent = [...c.messages].reverse().find((m: any) => m.senderType === 'agent' && !m.isInternal);
+  // Messages from the same person within a few minutes share one name and avatar.
+  let prev: { who: string; at: number } | null = null;
   for (const m of c.messages) {
     let el: HTMLElement[];
     if (m.senderType === 'system') {
       el = [h('div', { class: m.isInternal ? 'activity' : 'msg system', dir: 'auto' },
         m.isInternal ? '' : h('span', { class: 'who' }, 'Automatic reply'), m.body)];
+      prev = null;
     } else {
       const mine = m.senderType === 'agent';
       const name = mine ? memberName(m.senderUserId) : custName;
       const seen = mine && !m.isInternal && c.customerLastRead && c.customerLastRead >= m.createdAt;
-      el = [h('div', { class: `bubble-row ${mine ? 'out' : 'in'}` },
-        mine ? null : avatar(name),
+      const who = `${m.senderType}:${m.senderUserId ?? ''}:${m.isInternal ? 'note' : ''}`;
+      const at = Date.parse(m.createdAt);
+      const cont = !!prev && prev.who === who && at - prev.at < 5 * 60_000;
+      prev = { who, at };
+      const ticks = mine && !m.isInternal
+        ? h('div', { class: 'bubble-meta' },
+          h('span', { class: `ticks${seen ? ' seen' : ''}`, title: seen ? 'Seen' : 'Sent', 'aria-label': seen ? 'Seen' : 'Sent' }, seen ? '✓✓' : '✓'),
+          m === lastAgent && seen ? h('span', { class: 'seen-word' }, 'Seen') : null)
+        : null;
+      el = [h('div', { class: `bubble-row ${mine ? 'out' : 'in'}${cont ? ' cont' : ''}` },
+        mine ? null : (cont ? h('span', { class: 'avatar-gap' }) : avatar(name, 'md')),
         h('div', { class: 'bubble-col' },
-          h('div', { class: 'bubble-name' }, m.isInternal ? `${name} · private note` : name),
-          h('div', { class: `msg ${mine ? (m.isInternal ? 'internal' : 'agent') : 'customer'}`, dir: 'auto' }, m.body),
-          h('div', { class: 'bubble-meta' }, clock(m.createdAt),
-            mine && !m.isInternal ? h('span', { class: `ticks${seen ? ' seen' : ''}`, title: seen ? 'Seen' : 'Sent', 'aria-label': seen ? 'Seen' : 'Sent' }, seen ? '✓✓' : '✓') : null,
-            m === lastAgent && seen ? h('span', { class: 'seen-word' }, 'Seen') : null)),
-        mine ? avatar(name) : null)];
+          cont ? null : h('div', { class: 'bubble-name' },
+            h('strong', { dir: 'auto' }, name),
+            m.isInternal ? h('span', { class: 'note-tag' }, 'Private note') : null,
+            h('time', { datetime: m.createdAt, title: when(m.createdAt) }, clock(m.createdAt))),
+          h('div', { class: `msg ${mine ? (m.isInternal ? 'internal' : 'agent') : 'customer'}`, dir: 'auto', title: cont ? clock(m.createdAt) : '' }, m.body),
+          ticks),
+        mine ? (cont ? h('span', { class: 'avatar-gap' }) : avatar(name, 'md')) : null)];
     }
     entries.push({ at: m.createdAt, el });
   }
@@ -515,8 +528,8 @@ async function conversationDetail(id: string) {
   const text = h('textarea', {
     id: 'reply', value: drafts.get(id) ?? '', disabled: closed, dir: 'auto', 'aria-label': composeMode === 'note' ? 'Private note' : 'Reply',
     placeholder: closed ? 'This conversation is closed. A new message from the customer starts a new one.'
-      : composeMode === 'note' ? 'Private note: only your team sees this'
-        : 'Shift + Enter for a new line. Start with / to pick a saved reply.',
+      : composeMode === 'note' ? 'Write a private note. Only your team sees it.'
+        : `Reply to ${custName}…`,
   }) as HTMLTextAreaElement;
   const picker = h('div', { class: 'reply-picker', hidden: true, role: 'listbox', 'aria-label': 'Saved replies' });
   let matches: typeof replies = [];
@@ -593,21 +606,28 @@ async function conversationDetail(id: string) {
     class: `composer${composeMode === 'note' ? ' note' : ''}`,
     onsubmit: (e: Event) => { e.preventDefault(); void send(); },
   },
-  h('div', { class: 'tabs', role: 'tablist' }, tab('reply', 'Reply'), tab('note', 'Private note')),
-  typingEl, picker, text,
-  h('div', { class: 'row between' },
+  h('div', { class: 'composer-top' },
+    h('div', { class: 'tabs', role: 'tablist' }, tab('reply', 'Reply'), tab('note', 'Private note')),
+    typingEl),
+  picker, text,
+  h('div', { class: 'composer-foot' },
     h('div', { class: 'row' },
-      replies.length ? h('button', { type: 'button', class: 'icon', title: 'Saved replies', 'aria-label': 'Saved replies', onclick: () => { text.value = '/'; text.focus(); showPicker(); } }, '⚡') : null),
-    h('button', { class: 'primary', type: 'submit', disabled: closed }, composeMode === 'note' ? 'Add note' : 'Send')));
+      replies.length ? h('button', { type: 'button', class: 'icon', title: 'Saved replies (type /)', 'aria-label': 'Saved replies', onclick: () => { text.value = '/'; text.focus(); showPicker(); } }, '⚡') : null,
+      h('span', { class: 'composer-hint' }, 'Enter to send · Shift + Enter for a new line')),
+    h('button', { class: 'primary send', type: 'submit', disabled: closed }, composeMode === 'note' ? 'Add note' : 'Send ➤')));
 
   return h('section', { class: 'conversation', 'aria-label': 'Conversation' },
     h('div', { class: 'conv-main' },
       h('div', { class: 'conv-head' },
-        h('div', { class: 'grow' },
-          h('div', { class: 'conv-title' }, `Web chat · ${c.app?.name ?? ''}`),
-          h('div', { class: 'row crumbs' }, badge(c.status), h('span', {}, 'Assigned to'), assign)),
+        avatar(custName, 'md'),
+        h('div', { class: 'grow conv-head-text' },
+          h('div', { class: 'conv-title', dir: 'auto' }, custName),
+          h('div', { class: 'row crumbs' },
+            h('span', {}, [c.app?.name, 'Web chat'].filter(Boolean).join(' · ')),
+            h('span', { class: 'dot-sep' }, '•'), badge(c.status),
+            h('span', { class: 'dot-sep' }, '•'), h('span', {}, 'Assigned to'), assign)),
         h('div', { class: 'split-btn' }, primary, more)),
-      thread, composer),
+      thread, h('div', { class: 'composer-wrap' }, composer)),
     contactPanel(c, id));
 }
 
