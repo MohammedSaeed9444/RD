@@ -224,11 +224,38 @@ const ICONS = {
   dashboard: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   tickets: '<path d="M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4z"/><path d="M14 7v2M14 11v2M14 15v2"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+  system: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
 };
 function icon(name: keyof typeof ICONS, fill = false) {
   const el = h('span', { 'aria-hidden': 'true' });
   el.innerHTML = `<svg class="ico" viewBox="0 0 24 24" fill="${fill ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
   return el;
+}
+
+// ------------------------------------------------------------------ theme
+// "system" follows the computer's light or dark setting; the choice is kept in this browser.
+type ThemeChoice = 'system' | 'light' | 'dark';
+const THEME_KEY = 'inbox_theme';
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+let themeChoice: ThemeChoice = (['light', 'dark'].includes(localStorage.getItem(THEME_KEY) ?? '') ? localStorage.getItem(THEME_KEY) : 'system') as ThemeChoice;
+function applyTheme() {
+  const dark = themeChoice === 'dark' || (themeChoice === 'system' && darkQuery.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+darkQuery.addEventListener('change', () => { if (themeChoice === 'system') applyTheme(); });
+applyTheme();
+function cycleTheme() {
+  themeChoice = themeChoice === 'system' ? 'light' : themeChoice === 'light' ? 'dark' : 'system';
+  if (themeChoice === 'system') localStorage.removeItem(THEME_KEY); else localStorage.setItem(THEME_KEY, themeChoice);
+  applyTheme();
+  render();
+}
+function themeButton() {
+  const label = { system: 'Theme: match my computer', light: 'Theme: light', dark: 'Theme: dark' }[themeChoice];
+  return h('button', { class: 'nav theme-btn', title: `${label} (click to change)`, 'aria-label': label, onclick: cycleTheme },
+    icon(themeChoice === 'system' ? 'system' : themeChoice === 'light' ? 'sun' : 'moon'));
 }
 
 function sidebar() {
@@ -242,6 +269,7 @@ function sidebar() {
     auth!.role !== 'agent' ? nav('dashboard', 'Dashboard', 'dashboard') : null,
     auth!.role !== 'agent' ? nav('settings', 'Settings', 'settings') : null,
     h('div', { class: 'grow' }),
+    themeButton(),
     h('button', { class: 'nav', title: `${me?.name ?? ''}: sign out`, 'aria-label': 'Sign out', onclick: signOut }, avatar(me?.name, 'sm')));
 }
 
