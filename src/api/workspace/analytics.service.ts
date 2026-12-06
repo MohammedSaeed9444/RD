@@ -236,12 +236,15 @@ export class AnalyticsService {
       else if (!e.online && open && open[1] === null) open[1] = e.at;
     }
     const touching = sessions.filter(([a, b]) => a < w.to && (b ?? now) > w.from);
-    const away = (ctx.availability.get(userId) ?? []).map((r, i, all) => [r.at, all[i + 1]?.at ?? now, r.available] as const)
-      .filter(([, , available]) => !available);
-    let awaySeconds = 0;
+    const switches = (ctx.availability.get(userId) ?? []).map((r, i, all) => [r.at, all[i + 1]?.at ?? now, r.available] as const);
+    // Away and Available both count only time with the inbox open, inside the period.
+    let awaySeconds = 0, availableSeconds = 0;
     for (const [a, b] of touching) {
       const s0 = Math.max(a, w.from), s1 = Math.min(b ?? now, w.to);
-      for (const [x, y] of away) awaySeconds += Math.max(0, Math.min(s1, y) - Math.max(s0, x));
+      for (const [x, y, available] of switches) {
+        const overlap = Math.max(0, Math.min(s1, y) - Math.max(s0, x));
+        if (available) availableSeconds += overlap; else awaySeconds += overlap;
+      }
     }
     const last = touching[touching.length - 1];
     return {
@@ -249,6 +252,7 @@ export class AnalyticsService {
       loggedOutAt: last && last[1] !== null ? new Date(last[1]).toISOString() : null,
       signedInNow: !!last && last[1] === null,
       awaySeconds: touching.length ? Math.round(awaySeconds / 1000) : null,
+      availableSignedInSeconds: touching.length ? Math.round(availableSeconds / 1000) : null,
     };
   }
 

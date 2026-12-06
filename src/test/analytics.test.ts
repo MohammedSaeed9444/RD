@@ -188,6 +188,9 @@ describe('analytics', () => {
     assert.equal(r.signedInNow, false);
     assert.ok(r.loggedOutAt && r.loggedOutAt > r.loggedInAt);
     assert.ok(Math.abs(r.awaySeconds - 1200) <= 5, `about twenty minutes away, got ${r.awaySeconds}`);
+    // Signed in for the last hour: Available for its first 30 minutes and its last 10.
+    // The hour before she signed in, switched to Available, does not count.
+    assert.ok(Math.abs(r.availableSignedInSeconds - 2400) <= 5, `about forty minutes available, got ${r.availableSignedInSeconds}`);
     assert.equal(r.ticketsCreated, 1);
     assert.ok(r.firstResponseAverageSeconds >= 29 && r.firstResponseAverageSeconds <= 40, String(r.firstResponseAverageSeconds));
     assert.equal(r.averageResponseSeconds, r.firstResponseAverageSeconds);

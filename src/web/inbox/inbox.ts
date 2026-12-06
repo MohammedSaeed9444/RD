@@ -1238,10 +1238,11 @@ async function agentsTableView() {
   h('td', { class: 'num', title: `Average of ${a.firstResponses} first replies` }, duration(a.firstResponseAverageSeconds)),
   h('td', { class: 'num', title: `Average of ${a.responses} replies` }, duration(a.averageResponseSeconds)),
   h('td', { class: 'num' }, timeOfDay(a.loggedInAt)),
+  h('td', { class: 'num' }, awayText(a.availableSignedInSeconds)),
   h('td', { class: 'num' }, awayText(a.awaySeconds)),
   h('td', { class: 'num' }, a.signedInNow ? h('span', { class: 'signed-in' }, 'Signed in now') : timeOfDay(a.loggedOutAt)),
   h('td', { class: 'num' }, String(a.ticketsCreated))))
-    : [h('tr', {}, h('td', { colspan: '8', class: 'meta' }, 'No agents match.'))];
+    : [h('tr', {}, h('td', { colspan: '9', class: 'meta' }, 'No agents match.'))];
   const table = h('div', { class: 'table-scroll' }, h('table', { class: 'agents' },
     h('thead', {}, h('tr', {},
       th('name', 'Agent'),
@@ -1249,6 +1250,7 @@ async function agentsTableView() {
       th('firstResponseAverageSeconds', 'First response', 'Average wait for the first replies they sent. Automated messages do not count.'),
       th('averageResponseSeconds', 'Average response time', 'Average wait for all their replies, first and later ones'),
       th('loggedInAt', 'Log in', 'When their inbox first connected'),
+      th('availableSignedInSeconds', 'Available', 'Time switched to Available while signed in'),
       th('awaySeconds', 'Away', 'Time switched to Away while signed in'),
       th('loggedOutAt', 'Log out', 'When their inbox last disconnected: signing out or closing it'),
       th('ticketsCreated', 'Tickets', 'Tickets they created'))),
@@ -1269,7 +1271,7 @@ async function agentProfileView(userId: string) {
     avatar(a.name, 'lg'),
     h('div', { class: 'grow' }, h('h2', { dir: 'auto' }, a.name),
       h('div', { class: 'meta' }, `${a.role[0].toUpperCase()}${a.role.slice(1)} · ${a.removed ? 'Removed from the team' : a.available ? '● Available' : '○ Away'} · ${a.openNow} open now`),
-      h('div', { class: 'meta' }, `Log in ${timeOfDay(a.loggedInAt)} · Away ${awayText(a.awaySeconds)} · Log out ${logOutText(a)} · ${a.ticketsCreated} tickets created`)),
+      h('div', { class: 'meta' }, `Log in ${timeOfDay(a.loggedInAt)} · Available ${awayText(a.availableSignedInSeconds)} · Away ${awayText(a.awaySeconds)} · Log out ${logOutText(a)} · ${a.ticketsCreated} tickets created`)),
     h('span', { class: 'meta' }, rangeText()));
   const slaTag = (s: string | null) => (s ? h('span', { class: `sla-tag ${s}` }, s === 'met' ? 'Met' : 'Breached') : h('span', { class: 'meta' }, '—'));
   const openConv = (id: string) => openConversation(id);
