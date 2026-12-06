@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { Agent, AgentContext, AgentGuard, requireRole } from '../auth/agent-token';
 import { clientIp, parse, uuid } from '../common/http';
 import { businessHoursSchema } from './business-hours';
+import { AnalyticsService } from './analytics.service';
 import { DashboardService } from './dashboard.service';
 import { WorkspaceService } from './workspace.service';
 
@@ -12,12 +13,22 @@ const timeZone = z.string().max(64).default('UTC').refine((tz) => {
   try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; }
 }, 'unknown time zone');
 
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD').refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)), 'not a date');
+
+/** ?from=YYYY-MM-DD&to=YYYY-MM-DD&tz=Area/City&agent=<id>&app=<id>; dates are whole local days, both included. */
+function analyticsQuery(q: Record<string, unknown>) {
+  const v = parse(z.object({
+    from: day, to: day, tz: timeZone, agent: uuid.optional(), app: uuid.optional(),
+  }), q);
+  return { period: { fromDate: v.from, toDate: v.to, timeZone: v.tz }, filters: { agentId: v.agent ?? null, appId: v.app ?? null } };
+}
+
 const shortcut = z.string().regex(/^[a-z0-9_-]{1,32}$/, 'lowercase letters, digits, - and _ only');
 
 @Controller('v1')
 @UseGuards(AgentGuard)
 export class WorkspaceController {
-  constructor(private ws: WorkspaceService, private dashboards: DashboardService) {}
+  constructor(private ws: WorkspaceService, private dashboards: DashboardService, private analytics: AnalyticsService) {}
 
   @Get('workspace')
   get(@Agent() agent: AgentContext) {
@@ -35,6 +46,9 @@ export class WorkspaceController {
       csatEnabled: z.boolean().optional(),
       autoAssign: z.boolean().optional(),
       maxOpenPerAgent: z.number().int().min(1).max(100).nullable().optional(),
+      slaFirstResponseMinutes: z.number().int().min(1).max(10080).optional(),
+      slaResolutionMinutes: z.number().int().min(1).max(43200).optional(),
+      agentAnalyticsEnabled: z.boolean().optional(),
     }), body), clientIp(req));
   }
 
@@ -126,6 +140,28 @@ export class WorkspaceController {
     return this.dashboards.dashboard(agent,
       parse(z.coerce.number().int().refine((d) => [1, 7, 30].includes(d), 'use 1, 7 or 30').default(7), days),
       parse(timeZone, tz));
+  }
+
+  // Performance analytics. Owners and admins see everyone; an agent sees only
+  // their own profile, and only when the workspace has turned that on.
+  @Get('analytics/overview')
+  analyticsOverview(@Agent() agent: AgentContext, @Query() q: Record<string, unknown>) {
+    requireRole(agent, 'admin');
+    const { period, filters } = analyticsQuery(q);
+    return this.analytics.overview(agent, period, filters);
+  }
+
+  @Get('analytics/agents')
+  analyticsAgents(@Agent() agent: AgentContext, @Query() q: Record<string, unknown>) {
+    requireRole(agent, 'admin');
+    const { period, filters } = analyticsQuery(q);
+    return this.analytics.agents(agent, period, filters);
+  }
+
+  @Get('analytics/agents/:id')
+  analyticsAgent(@Agent() agent: AgentContext, @Param('id') id: string, @Query() q: Record<string, unknown>) {
+    const { period, filters } = analyticsQuery(q);
+    return this.analytics.agentProfile(agent, parse(uuid, id), period, filters);
   }
 
   // Satisfaction report

@@ -16,6 +16,9 @@ export interface WorkspaceSettings {
   csatEnabled?: boolean;
   autoAssign?: boolean;
   maxOpenPerAgent?: number | null;
+  slaFirstResponseMinutes?: number;
+  slaResolutionMinutes?: number;
+  agentAnalyticsEnabled?: boolean;
 }
 
 function toSettings(w: any) {
@@ -23,6 +26,8 @@ function toSettings(w: any) {
     id: w.id, name: w.name, timezone: w.timezone,
     businessHours: w.business_hours, awayMessage: w.away_message, greeting: w.greeting, csatEnabled: w.csat_enabled,
     autoAssign: w.auto_assign, maxOpenPerAgent: w.max_open_per_agent,
+    slaFirstResponseMinutes: w.sla_first_response_minutes, slaResolutionMinutes: w.sla_resolution_minutes,
+    agentAnalyticsEnabled: w.agent_analytics_enabled,
   };
 }
 
@@ -50,11 +55,15 @@ export class WorkspaceService {
            csat_enabled = coalesce($6, csat_enabled),
            auto_assign = coalesce($7, auto_assign),
            max_open_per_agent = case when $8 then $9::int else max_open_per_agent end,
+           sla_first_response_minutes = coalesce($10, sla_first_response_minutes),
+           sla_resolution_minutes = coalesce($11, sla_resolution_minutes),
+           agent_analytics_enabled = coalesce($12, agent_analytics_enabled),
            updated_at = now()
          returning *`,
         [patch.name ?? null, patch.businessHours !== undefined, patch.businessHours ? JSON.stringify(patch.businessHours) : null,
           patch.awayMessage ?? null, patch.greeting ?? null, patch.csatEnabled ?? null,
-          patch.autoAssign ?? null, patch.maxOpenPerAgent !== undefined, patch.maxOpenPerAgent ?? null])).rows[0];
+          patch.autoAssign ?? null, patch.maxOpenPerAgent !== undefined, patch.maxOpenPerAgent ?? null,
+          patch.slaFirstResponseMinutes ?? null, patch.slaResolutionMinutes ?? null, patch.agentAnalyticsEnabled ?? null])).rows[0];
       // Turning distribution on, or raising the cap, can place waiting conversations now.
       await this.assignment.fillQueue(tx, after, agent.workspaceId);
       await this.audit.log(tx, { workspaceId: agent.workspaceId, actorUserId: agent.userId, action: 'workspace.settings_updated', targetType: 'workspace', targetId: agent.workspaceId, ip, data: { fields: Object.keys(patch) } });

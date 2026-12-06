@@ -35,6 +35,8 @@ let members: Array<{ id: string; name: string; email: string; role: string; is_a
 let labels: Array<{ id: string; name: string; color: string }> = [];
 let reasons: Array<{ id: string; name: string; usedLast30Days: number }> = [];
 let replies: Array<{ id: string; title: string; shortcut: string; body: string; createdBy: string }> = [];
+/** Workspace settings; agents read agentAnalyticsEnabled from it. */
+let wsSettings: any = null;
 /** Unsent reply text per conversation, so live updates never wipe a draft. */
 const drafts = new Map<string, string>();
 /** Who is typing in which conversation: conversationId -> text. */
@@ -130,11 +132,12 @@ async function loadLookups() {
     auth.role = me.role;
     localStorage.setItem('inbox_auth', JSON.stringify(auth));
   }
-  [members, labels, replies, reasons] = await Promise.all([
+  [members, labels, replies, reasons, wsSettings] = await Promise.all([
     call('GET', '/v1/members').catch(() => []),
     call('GET', '/v1/labels').catch(() => []),
     call('GET', '/v1/canned-responses').catch(() => []),
     call('GET', '/v1/contact-reasons').catch(() => []),
+    call('GET', '/v1/workspace').catch(() => null),
   ]);
 }
 
@@ -272,7 +275,8 @@ function sidebar() {
     h('div', { class: 'logo', 'aria-hidden': 'true' }, icon('logo', true)),
     nav('conversations', 'Inbox', 'inbox'),
     nav('tickets', 'Tickets', 'tickets'),
-    auth!.role !== 'agent' ? nav('dashboard', 'Dashboard', 'dashboard') : null,
+    auth!.role !== 'agent' ? nav('dashboard', 'Analytics', 'dashboard')
+      : wsSettings?.agentAnalyticsEnabled ? nav('dashboard', 'My performance', 'dashboard') : null,
     auth!.role !== 'agent' ? nav('settings', 'Settings', 'settings') : null,
     h('div', { class: 'grow' }),
     themeButton(),
@@ -310,7 +314,7 @@ async function render() {
   } catch (e) {
     main = h('p', { class: 'error' }, (e as Error).message);
   }
-  const title = view === 'conversations' ? 'Team Inbox' : view === 'tickets' ? 'Tickets' : view === 'dashboard' ? 'Dashboard' : 'Settings';
+  const title = view === 'conversations' ? 'Team Inbox' : view === 'tickets' ? 'Tickets' : view === 'dashboard' ? (auth.role === 'agent' ? 'My performance' : 'Analytics') : 'Settings';
   app.replaceChildren(sidebar(), h('div', { class: 'main' }, header(title), main));
   const thread = document.querySelector('.thread');
   if (thread && atBottom) thread.scrollTop = thread.scrollHeight;
@@ -896,15 +900,23 @@ async function ticketsView() {
 
 let lastSecret: { kid: string; secret: string; widgetKey?: string } | null = null;
 
-// ------------------------------------------------------------------ dashboard (admins)
+// ------------------------------------------------------------------ analytics (managers; agents see their own if allowed)
 
-let dashboardDays: 1 | 7 | 30 = 7;
+type Preset = 'today' | 'yesterday' | '7d' | '30d' | 'custom';
+const localDay = (d = new Date()) => new Intl.DateTimeFormat('en-CA').format(d);
+const shiftDay = (day: string, n: number) => { const [y, m, d] = day.split('-').map(Number); return localDay(new Date(y, m - 1, d + n)); };
+function presetRange(p: Exclude<Preset, 'custom'>) {
+  const t = localDay();
+  return p === 'today' ? { from: t, to: t } : p === 'yesterday' ? { from: shiftDay(t, -1), to: shiftDay(t, -1) }
+    : p === '7d' ? { from: shiftDay(t, -6), to: t } : { from: shiftDay(t, -29), to: t };
+}
+const an = { preset: '7d' as Preset, ...presetRange('7d'), agent: '', app: '', tab: 'overview' as 'overview' | 'agents', profile: null as string | null, search: '' };
 let dashboardTimer: number | undefined;
 let agentSort: { key: string; desc: boolean } = { key: 'handled', desc: true };
 
 /** "45s", "3m", "1h 20m", "2d 4h". */
-function duration(sec: number | null): string {
-  if (sec === null) return '—';
+function duration(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined) return '—';
   if (sec < 60) return `${sec}s`;
   const m = Math.round(sec / 60);
   if (m < 60) return `${m}m`;
@@ -931,103 +943,194 @@ function openConversation(id: string) {
   render();
 }
 
+const myAnalyticsOnly = () => auth!.role === 'agent';
+const shortDate = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+const rangeText = () => (an.from === an.to ? shortDate(an.from) : `${shortDate(an.from)} – ${shortDate(an.to)}`);
+
+function analyticsQuery(withAgent: boolean) {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const q = new URLSearchParams({ from: an.from, to: an.to, tz });
+  if (withAgent && an.agent) q.set('agent', an.agent);
+  if (an.app) q.set('app', an.app);
+  return q.toString();
+}
+
+/** One filter row for every analytics page: period, agent (overview only) and channel. */
+function analyticsFilters(d: any, showAgent: boolean) {
+  const presets: Array<[Preset, string]> = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['custom', 'Custom']];
+  const seg = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Period' },
+    ...presets.map(([p, label]) => h('button', {
+      class: an.preset === p ? 'on' : '', 'aria-pressed': String(an.preset === p),
+      onclick: () => { an.preset = p; if (p !== 'custom') Object.assign(an, presetRange(p)); render(); },
+    }, label)));
+  const today = localDay();
+  const setDate = (which: 'from' | 'to') => (e: Event) => {
+    const v = (e.target as HTMLInputElement).value;
+    if (!v) return;
+    an[which] = v;
+    if (an.to < an.from) { if (which === 'from') an.to = v; else an.from = v; }
+    render();
+  };
+  const custom = an.preset === 'custom' ? h('div', { class: 'row date-range' },
+    h('input', { type: 'date', value: an.from, max: today, 'aria-label': 'From', onchange: setDate('from') }),
+    h('span', { class: 'meta' }, 'to'),
+    h('input', { type: 'date', value: an.to, max: today, 'aria-label': 'To', onchange: setDate('to') })) : null;
+  const agentSel = showAgent ? h('select', { 'aria-label': 'Agent', onchange: (e: Event) => { an.agent = (e.target as HTMLSelectElement).value; render(); } },
+    h('option', { value: '' }, 'All agents'),
+    ...(d.agents ?? []).map((a: any) => h('option', { value: a.id, selected: an.agent === a.id }, a.name))) : null;
+  const appSel = (d.apps ?? []).length > 1 ? h('select', { 'aria-label': 'Channel', onchange: (e: Event) => { an.app = (e.target as HTMLSelectElement).value; render(); } },
+    h('option', { value: '' }, 'All channels'),
+    ...d.apps.map((a: any) => h('option', { value: a.id, selected: an.app === a.id }, a.name))) : null;
+  return h('div', { class: 'an-filters' }, seg, custom, h('div', { class: 'grow' }), agentSel, appSel);
+}
+
+function analyticsTabs() {
+  if (myAnalyticsOnly()) return null;
+  const tab = (id: 'overview' | 'agents', label: string) => {
+    const on = an.tab === id && !an.profile;
+    return h('button', { class: `an-tab${on ? ' on' : ''}`, 'aria-current': on ? 'page' : undefined, onclick: () => { an.tab = id; an.profile = null; render(); } }, label);
+  };
+  return h('div', { class: 'an-tabs' }, tab('overview', 'Overview'), tab('agents', 'Agents'));
+}
+
+const tile = (value: string, label: string, warn = false) =>
+  h('div', { class: `tile${warn ? ' warn' : ''}` }, h('div', { class: 'tile-value' }, value), h('div', { class: 'tile-label' }, label));
+const kpi = (value: string, label: string, change: HTMLElement | null, hint?: string) =>
+  h('div', { class: 'tile', title: hint ?? '' }, h('div', { class: 'tile-value' }, value), h('div', { class: 'tile-label' }, label), change);
+
+/** The headline figures, with the change against the period just before. */
+function kpiTiles(c: any, p: any, d: any, opts: { team: boolean; availableNow?: string }) {
+  const t = d.targets;
+  const slaHint = `Targets met in ${c.sla.met} of ${c.sla.measured} checks. First reply within ${duration(t.firstResponseMinutes * 60)} `
+    + `(${c.sla.firstResponse.met} of ${c.sla.firstResponse.measured}); resolved within ${duration(t.resolutionMinutes * 60)} `
+    + `(${c.sla.resolution.met} of ${c.sla.resolution.measured}).${t.businessHours ? ' Counted in business hours.' : ''}`;
+  return h('div', { class: 'tiles' },
+    kpi(String(c.handled), 'conversations handled', delta(c.handled, p.handled), 'Conversations with at least one reply from a person in this period.'),
+    kpi(String(c.resolved), 'resolved', delta(c.resolved, p.resolved)),
+    kpi(duration(c.firstResponseSeconds), `first response (median of ${c.firstResponses})`, delta(c.firstResponseSeconds, p.firstResponseSeconds, true, 'time'),
+      'Wait for the first reply from a person, for conversations started in this period. Automated messages do not count.'),
+    kpi(duration(c.nextResponseSeconds), `later replies (median of ${c.nextResponses})`, delta(c.nextResponseSeconds, p.nextResponseSeconds, true, 'time'),
+      'Wait for each later reply, timed from the customer message it answered.'),
+    kpi(duration(c.resolutionSeconds), 'time to resolve (median)', delta(c.resolutionSeconds, p.resolutionSeconds, true, 'time'), 'From the first message to resolved.'),
+    kpi(c.sla.percent === null ? '—' : `${c.sla.percent}%`, `SLA met · ${c.sla.met} of ${c.sla.measured}`, delta(c.sla.percent, p.sla.percent, false, 'points'), slaHint),
+    kpi(c.csat.count ? `${c.csat.average} / 5` : '—', c.csat.count ? `satisfaction · ${c.csat.satisfiedPercent}% happy · ${c.csat.count} ratings` : 'satisfaction (no ratings yet)',
+      c.csat.count ? delta(c.csat.satisfiedPercent, p.csat.satisfiedPercent, false, 'points') : null, 'Average rating. Happy means 4 or 5 stars.'),
+    kpi(c.reopenRate === null ? '—' : `${c.reopenRate}%`, `reopened · ${c.reopened} of ${c.resolves} resolutions`, delta(c.reopenRate, p.reopenRate, true, 'points'),
+      'Resolutions the customer reopened by writing again.'),
+    kpi(duration(c.availableSeconds), opts.team ? `team time available${opts.availableNow ? ` · ${opts.availableNow}` : ''}` : 'time available',
+      delta(c.availableSeconds, p.availableSeconds), 'Time switched to Available in this period.'));
+}
+
+/** A small bar chart of one daily figure. One hue; hover a day for its value. */
+function trendChart(title: string, rows: any[], value: (r: any) => number | null, fmt: (v: number) => string, note: (r: any) => string = () => '') {
+  const W = 320, H = 110, top = 8, bottom = 1;
+  const vals = rows.map(value);
+  const max = Math.max(1, ...vals.map((v) => v ?? 0));
+  const step = W / rows.length, gap = rows.length > 60 ? 0.5 : 2, bw = Math.max(1, step - gap);
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const el = (tag: string, attrs: Record<string, string | number>) => {
+    const e = document.createElementNS(svgNS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+    return e;
+  };
+  const known = vals.filter((v): v is number => v !== null);
+  const svg = el('svg', {
+    viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', class: 'trend-svg', role: 'img',
+    'aria-label': `${title}: ${known.length ? `first day ${fmt(known[0])}, last day ${fmt(known[known.length - 1])}, highest ${fmt(Math.max(...known))}` : 'no data'}`,
+  });
+  svg.append(el('line', { x1: 0, x2: W, y1: H - bottom, y2: H - bottom, class: 'trend-axis' }));
+  const tip = h('div', { class: 'trend-tip', hidden: true });
+  rows.forEach((r, i) => {
+    const v = vals[i];
+    const x = i * step + gap / 2;
+    if (v !== null && v > 0) {
+      const bh = Math.max(2, ((H - top - bottom) * v) / max);
+      const y = H - bottom - bh, rad = Math.min(4, bw / 2, bh);
+      svg.append(el('path', {
+        class: 'trend-bar',
+        d: `M${x},${H - bottom} V${y + rad} Q${x},${y} ${x + rad},${y} H${x + bw - rad} Q${x + bw},${y} ${x + bw},${y + rad} V${H - bottom} Z`,
+      }));
+    }
+    const hit = el('rect', { x: i * step, y: 0, width: step, height: H, class: 'trend-hit' });
+    const label = `${shortDate(r.date)}: ${v === null ? 'no data' : fmt(v)}${note(r) ? ` · ${note(r)}` : ''}`;
+    const t = document.createElementNS(svgNS, 'title');
+    t.textContent = label;
+    hit.append(t);
+    hit.addEventListener('mouseenter', () => {
+      tip.textContent = label;
+      tip.hidden = false;
+      tip.style.left = `${Math.min(80, Math.max(20, ((i + 0.5) / rows.length) * 100))}%`;
+      hit.classList.add('on');
+    });
+    hit.addEventListener('mouseleave', () => { tip.hidden = true; hit.classList.remove('on'); });
+    svg.append(hit);
+  });
+  return h('div', { class: 'trend' },
+    h('div', { class: 'trend-head' }, h('span', { class: 'trend-title' }, title), h('span', { class: 'meta' }, known.length ? `highest ${fmt(Math.max(...known))}` : 'no data')),
+    h('div', { class: 'trend-plot' }, svg as unknown as HTMLElement, tip),
+    h('div', { class: 'trend-x meta' }, h('span', {}, shortDate(rows[0].date)), h('span', {}, shortDate(rows[rows.length - 1].date))));
+}
+
+function trendsCard(daily: any[], heading: string) {
+  if (daily.length < 2) {
+    return h('section', { class: 'card stack' }, h('h3', {}, heading), h('p', { class: 'meta' }, 'Choose a period of two days or more to see daily trends.'));
+  }
+  const table = h('details', { class: 'trend-table' }, h('summary', {}, 'Show as a table'),
+    h('div', { class: 'table-scroll' }, h('table', { class: 'agents' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Day'), h('th', {}, 'New'), h('th', {}, 'Handled'), h('th', {}, 'Resolved'),
+        h('th', {}, 'First response'), h('th', {}, 'SLA met'), h('th', {}, 'Rating'))),
+      h('tbody', {}, ...daily.map((r) => h('tr', {},
+        h('td', {}, shortDate(r.date)), h('td', { class: 'num' }, String(r.newConversations)), h('td', { class: 'num' }, String(r.handled)),
+        h('td', { class: 'num' }, String(r.resolved)), h('td', { class: 'num' }, duration(r.firstResponseSeconds)),
+        h('td', { class: 'num' }, r.slaPercent === null ? '—' : `${r.slaPercent}% (${r.slaMeasured})`),
+        h('td', { class: 'num' }, r.csatCount ? `${r.csatAverage} (${r.csatCount})` : '—')))))));
+  return h('section', { class: 'card stack' },
+    h('h3', {}, heading),
+    h('div', { class: 'trends' },
+      trendChart('Conversations handled', daily, (r) => r.handled, String, (r) => `${r.newConversations} new`),
+      trendChart('Resolved', daily, (r) => r.resolved, String),
+      trendChart('First response (median)', daily, (r) => r.firstResponseSeconds, duration),
+      trendChart('SLA met', daily, (r) => r.slaPercent, (v) => `${v}%`, (r) => `${r.slaMeasured} checks`)),
+    table);
+}
+
 async function dashboardView() {
   window.clearTimeout(dashboardTimer);
-  const tz = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
-  const d = await call<any>('GET', `/v1/reports/dashboard?days=${dashboardDays}&tz=${tz}`);
-  // Availability is recorded from the day this feature went live; say so when it limits a figure.
-  const trackedSince = d.availabilityTrackedSince ? new Date(d.availabilityTrackedSince) : null;
-  const partialToday = !trackedSince || trackedSince > new Date(d.todayStartedAt);
-  const partialPeriod = !trackedSince || trackedSince.getTime() > Date.now() - dashboardDays * 86_400_000;
-  // Waiting times keep growing; refresh while the page is open. Chat events also redraw it.
-  dashboardTimer = window.setTimeout(() => { if (view === 'dashboard') render(); }, 30_000);
-  const periodWord = { 1: 'last 24 hours', 7: 'last 7 days', 30: 'last 30 days' }[dashboardDays];
+  if (myAnalyticsOnly()) return agentProfileView(auth!.userId);
+  if (an.profile) return agentProfileView(an.profile);
+  return an.tab === 'agents' ? agentsTableView() : overviewView();
+}
 
-  const periods = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Period' },
-    ...([[1, '24 hours'], [7, '7 days'], [30, '30 days']] as const).map(([v, label]) => h('button', {
-      class: dashboardDays === v ? 'on' : '', 'aria-pressed': String(dashboardDays === v),
-      onclick: () => { dashboardDays = v; render(); },
-    }, label)));
-
-  // 1. Right now
+async function overviewView() {
+  const d = await call<any>('GET', `/v1/analytics/overview?${analyticsQuery(true)}`);
+  // Live figures keep changing; refresh while the page is open. Chat events also redraw it.
+  dashboardTimer = window.setTimeout(() => { if (view === 'dashboard') render(); }, 60_000);
   const n = d.now;
-  const tile = (value: string, label: string, warn = false) =>
-    h('div', { class: `tile${warn ? ' warn' : ''}` }, h('div', { class: 'tile-value' }, value), h('div', { class: 'tile-label' }, label));
-  const team = h('div', { class: 'team-now' }, ...n.team.map((m: any) => h('div', { class: 'team-member' },
-    avatar(m.name, 'sm'),
-    h('div', { class: 'grow' }, h('div', { dir: 'auto' }, m.name),
-      h('div', { class: 'meta' }, m.available ? '● Available' : '○ Away', ' · ', h('span', { title: 'Time switched to Available since midnight' }, `${duration(m.availableTodaySeconds)} today`))),
-    h('div', { class: 'team-open', title: 'Open conversations assigned now' }, String(m.openNow), h('span', { class: 'meta' }, ' open')))));
-  const nowCard = h('section', { class: 'card stack' },
-    h('div', { class: 'row between' }, h('h3', {}, 'Right now'), h('span', { class: 'meta' }, `Updated ${clock(d.generatedAt)}`)),
-    h('div', { class: 'tiles' },
-      tile(String(n.open), 'open conversations'),
-      tile(String(n.unassigned), 'waiting with nobody assigned', n.unassigned > 0),
-      tile(String(n.awaitingReply), 'waiting for our reply', n.awaitingReply > 0),
-      tile(duration(n.longestWaitSeconds), 'longest wait for a reply', (n.longestWaitSeconds ?? 0) > d.attentionMinutes * 60)),
-    team,
-    partialToday && trackedSince ? h('p', { class: 'meta' }, `Available time is recorded from ${when(d.availabilityTrackedSince)}; earlier time today is not counted.`) : null);
+  const availableNow = n.team.filter((m: any) => m.available).length;
+  const filtered = an.agent ? (d.agents.find((a: any) => a.id === an.agent)?.name ?? 'One agent') : null;
 
-  // 2. Key numbers for the period
-  const c = d.current, p = d.previous;
-  const kpi = (value: string, label: string, change: HTMLElement, hint?: string) =>
-    h('div', { class: 'tile', title: hint ?? '' }, h('div', { class: 'tile-value' }, value), h('div', { class: 'tile-label' }, label), change);
   const kpiCard = h('section', { class: 'card stack' },
-    h('h3', {}, `The ${periodWord}`),
+    h('div', { class: 'row between wrap' }, h('h3', {}, filtered ? `${filtered}, ${rangeText()}` : `Performance, ${rangeText()}`),
+      h('span', { class: 'meta' }, `Targets: first reply within ${duration(d.targets.firstResponseMinutes * 60)}, resolved within ${duration(d.targets.resolutionMinutes * 60)}${d.targets.businessHours ? ', in business hours' : ''}`)),
+    kpiTiles(d.totals, d.previous, d, { team: !an.agent, availableNow: an.agent ? undefined : `${availableNow} available now` }),
+    h('p', { class: 'meta' }, 'Arrows compare with the same length of time just before. Hover a figure to see how it is counted.'));
+
+  const team = h('div', { class: 'team-now' }, ...n.team.map((m: any) => h('button', {
+    class: 'team-member', title: `Open ${m.name}'s performance`, onclick: () => { an.profile = m.id; render(); },
+  },
+  avatar(m.name, 'sm'),
+  h('div', { class: 'grow' }, h('div', { dir: 'auto' }, m.name), h('div', { class: 'meta' }, m.available ? '● Available' : '○ Away')),
+  h('div', { class: 'team-open', title: 'Open conversations assigned now' }, String(m.openNow), h('span', { class: 'meta' }, ' open')))));
+  const nowCard = h('section', { class: 'card stack' },
+    h('div', { class: 'row between' }, h('h3', {}, 'Right now'), h('span', { class: 'meta' }, `${an.app ? 'All channels · ' : ''}Updated ${clock(d.generatedAt)}`)),
     h('div', { class: 'tiles' },
-      kpi(String(c.newConversations), 'new conversations', delta(c.newConversations, p.newConversations)),
-      kpi(String(c.resolved), 'resolved', delta(c.resolved, p.resolved)),
-      kpi(duration(c.firstResponseSeconds), 'first response (median)', delta(c.firstResponseSeconds, p.firstResponseSeconds, true, 'time'),
-        'How long customers waited for the first reply from a person. Half waited less, half waited more.'),
-      kpi(duration(c.resolutionSeconds), 'time to resolve (median)', delta(c.resolutionSeconds, p.resolutionSeconds, true, 'time'),
-        'From the first message to resolved.'),
-      kpi(c.ratings ? `${c.satisfiedPercent}%` : '—', c.ratings ? `satisfied · ${c.ratingAverage} / 5 from ${c.ratings} ratings` : 'satisfied (no ratings yet)',
-        delta(c.satisfiedPercent, p.satisfiedPercent, false, 'points'))),
-    h('p', { class: 'meta' }, 'Arrows compare with the period of the same length just before.'));
+      tile(`${availableNow} of ${n.team.length}`, 'team available'),
+      tile(String(n.open), 'open conversations'),
+      tile(String(n.unassigned), 'unassigned', n.unassigned > 0),
+      tile(String(n.awaitingReply), 'waiting for our reply', n.awaitingReply > 0),
+      tile(duration(n.longestWaitSeconds), 'longest wait for a reply', (n.longestWaitSeconds ?? 0) > d.targets.firstResponseMinutes * 60)),
+    team);
 
-  // 3. Contact reasons: one hue, bars sized by share of the period's resolved chats.
-  const total = d.reasons.reduce((sum: number, r: any) => sum + r.count, 0);
-  const max = Math.max(1, ...d.reasons.map((r: any) => r.count));
-  const reasonsCard = h('section', { class: 'card stack' },
-    h('h3', {}, 'Why customers contacted us'),
-    total ? h('div', { class: 'reason-bars' }, ...d.reasons.map((r: any) => {
-      const share = Math.round((100 * r.count) / total);
-      return h('div', { class: 'reason-bar', title: `${r.name}: ${r.count} of ${total} (${share}%). Before: ${r.previousCount}.` },
-        h('div', { class: 'reason-name', dir: 'auto' }, r.name, r.archived ? h('span', { class: 'meta' }, ' (deleted)') : null),
-        h('div', { class: 'bar-track' }, h('div', { class: 'bar-fill', style: `width:${(100 * r.count) / max}%` })),
-        h('div', { class: 'reason-num' }, `${r.count}`, h('span', { class: 'meta' }, ` · ${share}%`)),
-        h('div', { class: 'reason-delta' }, delta(r.count, r.previousCount)));
-    })) : h('p', { class: 'meta' }, `No conversations were resolved with a reason in the ${periodWord}.`));
-
-  // 4. Agents
-  const sortVal = (a: any, key: string) => (key === 'name' ? a.name.toLowerCase() : a[key] ?? (agentSort.desc ? -1 : Infinity));
-  const agents = [...d.agents].sort((a: any, b: any) => {
-    const x = sortVal(a, agentSort.key), y = sortVal(b, agentSort.key);
-    return (x < y ? -1 : x > y ? 1 : 0) * (agentSort.desc ? -1 : 1);
-  });
-  const th = (key: string, label: string, hint?: string) => h('th', {
-    class: 'sortable', title: hint ?? 'Sort', 'aria-sort': agentSort.key === key ? (agentSort.desc ? 'descending' : 'ascending') : 'none',
-    onclick: () => { agentSort = { key, desc: agentSort.key === key ? !agentSort.desc : key !== 'name' && key !== 'firstResponseSeconds' }; render(); },
-  }, label, agentSort.key === key ? (agentSort.desc ? ' ↓' : ' ↑') : '');
-  const agentsCard = h('section', { class: 'card stack' },
-    h('h3', {}, `Agents, ${periodWord}`),
-    h('div', { class: 'table-scroll' }, h('table', { class: 'agents' },
-      h('thead', {}, h('tr', {},
-        th('name', 'Agent'), th('handled', 'Chats handled', 'Conversations they replied in'), th('resolved', 'Resolved'),
-        th('firstResponseSeconds', 'First response', 'Median wait for their first reply'), th('ratingAverage', 'Rating'),
-        th('availableSeconds', 'Time available', 'Time switched to Available in this period'), th('openNow', 'Open now'))),
-      h('tbody', {}, ...agents.map((a: any) => h('tr', {},
-        h('td', {}, h('div', { class: 'row' }, avatar(a.name, 'sm'), h('span', { dir: 'auto' }, a.name),
-          h('span', { class: 'meta' }, a.available ? '● Available' : '○ Away'))),
-        h('td', { class: 'num' }, String(a.handled)),
-        h('td', { class: 'num' }, String(a.resolved)),
-        h('td', { class: 'num' }, duration(a.firstResponseSeconds)),
-        h('td', { class: 'num' }, a.ratings ? `${a.ratingAverage} (${a.ratings})` : '—'),
-        h('td', { class: 'num' }, duration(a.availableSeconds)),
-        h('td', { class: 'num' }, String(a.openNow))))))),
-    partialPeriod && trackedSince ? h('p', { class: 'meta' }, `Time available counts from ${when(d.availabilityTrackedSince)}, when RD started recording it.`) : null);
-
-  // 5. Needs attention
   const att = d.attention;
   const item = (id: string, title: string, detail: string, extra: string) => h('button', { class: 'attention-item', onclick: () => openConversation(id) },
     h('div', { class: 'row between' }, h('strong', { dir: 'auto' }, title), h('span', { class: 'meta' }, extra)),
@@ -1038,16 +1141,123 @@ async function dashboardView() {
   const attentionCard = h('section', { class: 'card stack' },
     h('h3', {}, 'Needs attention'),
     h('div', { class: 'attention' },
-      list(`Nobody assigned for over ${d.attentionMinutes} min`,
-        att.unassigned.map((x: any) => item(x.conversationId, x.customer, x.preview ?? '', `waiting ${ago(x.since)}`)), 'All good: every chat has someone.'),
-      list(`No reply for over ${d.attentionMinutes} min`,
-        att.noReply.map((x: any) => item(x.conversationId, x.customer, x.preview ?? '', `${memberName(x.assigneeId)} · ${ago(x.since)}`)), 'All good: nobody is waiting long.'),
-      list(`Low ratings, ${periodWord}`,
-        att.lowRatings.map((x: any) => item(x.conversationId, `${'★'.repeat(x.rating)}${'☆'.repeat(5 - x.rating)} ${x.customer}`, x.comment ?? 'No comment', memberName(x.assigneeId))), 'No 1 or 2 star ratings.')));
+      list('Unassigned for over 5 min', att.unassigned.map((x: any) => item(x.conversationId, x.customer, x.preview ?? '', `waiting ${ago(x.since)}`)), 'Every chat has someone.'),
+      list('Waiting for a reply over 5 min', att.noReply.map((x: any) => item(x.conversationId, x.customer, x.preview ?? '', `${memberName(x.assigneeId)} · ${ago(x.since)}`)), 'Nobody is waiting long.'),
+      list('Low ratings', att.lowRatings.map((x: any) => item(x.conversationId, `${'★'.repeat(x.rating)}${'☆'.repeat(5 - x.rating)} ${x.customer}`, x.comment ?? 'No comment', memberName(x.assigneeId))), 'No 1 or 2 star ratings.')));
 
-  return h('div', { class: 'page dashboard' },
-    h('div', { class: 'row between' }, h('p', { class: 'meta' }, 'How the team is doing. Only admins see this page.'), periods),
-    nowCard, attentionCard, kpiCard, reasonsCard, agentsCard);
+  const total = d.reasons.reduce((s: number, r: any) => s + r.count, 0);
+  const maxR = Math.max(1, ...d.reasons.map((r: any) => r.count));
+  const reasonsCard = h('section', { class: 'card stack' },
+    h('h3', {}, 'Why customers contacted us'),
+    total ? h('div', { class: 'reason-bars' }, ...d.reasons.map((r: any) => h('div', { class: 'reason-bar short', title: `${r.name}: ${r.count} of ${total}` },
+      h('div', { class: 'reason-name', dir: 'auto' }, r.name, r.archived ? h('span', { class: 'meta' }, ' (deleted)') : null),
+      h('div', { class: 'bar-track' }, h('div', { class: 'bar-fill', style: `width:${(100 * r.count) / maxR}%` })),
+      h('div', { class: 'reason-num' }, String(r.count), h('span', { class: 'meta' }, ` · ${Math.round((100 * r.count) / total)}%`)))))
+      : h('p', { class: 'meta' }, 'No conversations were resolved with a reason in this period.'));
+
+  return h('div', { class: 'page dashboard analytics' },
+    analyticsTabs(), analyticsFilters(d, true), kpiCard, nowCard,
+    trendsCard(d.daily, filtered ? `Daily trends, ${filtered}` : 'Daily trends'), attentionCard, reasonsCard);
+}
+
+async function agentsTableView() {
+  const d = await call<any>('GET', `/v1/analytics/agents?${analyticsQuery(false)}`);
+  const q = an.search.trim().toLowerCase();
+  const sortVal = (a: any, key: string) => {
+    const v = key === 'name' ? a.name.toLowerCase() : key === 'sla' ? a.sla.percent : key === 'csat' ? a.csat.average : a[key];
+    return v ?? (agentSort.desc ? -Infinity : Infinity);
+  };
+  const rows = d.agents.filter((a: any) => !q || a.name.toLowerCase().includes(q)).sort((a: any, b: any) => {
+    const x = sortVal(a, agentSort.key), y = sortVal(b, agentSort.key);
+    return (x < y ? -1 : x > y ? 1 : 0) * (agentSort.desc ? -1 : 1);
+  });
+  const lowerBetter = ['name', 'firstResponseSeconds', 'nextResponseSeconds', 'resolutionSeconds', 'reopenRate'];
+  const th = (key: string, label: string, hint?: string) => h('th', {
+    class: 'sortable', title: hint ?? 'Sort', 'aria-sort': agentSort.key === key ? (agentSort.desc ? 'descending' : 'ascending') : 'none',
+    onclick: () => { agentSort = { key, desc: agentSort.key === key ? !agentSort.desc : !lowerBetter.includes(key) }; render(); },
+  }, label, agentSort.key === key ? (agentSort.desc ? ' ↓' : ' ↑') : '');
+  const open = (id: string) => { an.profile = id; render(); };
+  const search = h('input', {
+    type: 'search', placeholder: 'Search agents', value: an.search, 'aria-label': 'Search agents', class: 'an-search',
+    oninput: (e: Event) => {
+      const input = e.target as HTMLInputElement;
+      an.search = input.value;
+      const pos = input.selectionStart;
+      render().then(() => { const s = document.querySelector('.an-search') as HTMLInputElement | null; s?.focus(); s?.setSelectionRange(pos, pos); });
+    },
+  });
+  const body = rows.length ? rows.map((a: any) => h('tr', {
+    class: 'clickable', tabindex: '0', onclick: () => open(a.id), onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') open(a.id); },
+  },
+  h('td', {}, h('div', { class: 'row' }, avatar(a.name, 'sm'), h('span', { dir: 'auto' }, a.name),
+    h('span', { class: 'meta' }, a.removed ? 'removed' : a.available ? '● Available' : '○ Away'))),
+  h('td', { class: 'num' }, String(a.handled)), h('td', { class: 'num' }, String(a.resolved)),
+  h('td', { class: 'num' }, duration(a.firstResponseSeconds)), h('td', { class: 'num' }, duration(a.nextResponseSeconds)),
+  h('td', { class: 'num' }, duration(a.resolutionSeconds)),
+  h('td', { class: 'num', title: `${a.sla.met} of ${a.sla.measured}` }, a.sla.percent === null ? '—' : `${a.sla.percent}%`),
+  h('td', { class: 'num' }, a.csat.count ? `${a.csat.average} (${a.csat.count})` : '—'),
+  h('td', { class: 'num', title: `${a.reopened} of ${a.resolves}` }, a.reopenRate === null ? '—' : `${a.reopenRate}%`),
+  h('td', { class: 'num' }, `${a.transfersIn} / ${a.transfersOut}`),
+  h('td', { class: 'num' }, duration(a.availableSeconds)), h('td', { class: 'num' }, String(a.openNow))))
+    : [h('tr', {}, h('td', { colspan: '12', class: 'meta' }, 'No agents match.'))];
+  const table = h('div', { class: 'table-scroll' }, h('table', { class: 'agents' },
+    h('thead', {}, h('tr', {},
+      th('name', 'Agent'), th('handled', 'Handled', 'Conversations they replied in'), th('resolved', 'Resolved'),
+      th('firstResponseSeconds', 'First response', 'Median wait for the first replies they sent'),
+      th('nextResponseSeconds', 'Later replies', 'Median wait for their later replies'),
+      th('resolutionSeconds', 'Resolution', 'Median time from first message to their resolution'),
+      th('sla', 'SLA', 'Targets met in the checks credited to them'), th('csat', 'Rating', 'Average rating, with the number of ratings'),
+      th('reopenRate', 'Reopened', 'Share of their resolutions that the customer reopened'),
+      th('transfers', 'Transfers', 'Conversations passed to them / from them'),
+      th('availableSeconds', 'Available'), th('openNow', 'Open now'))),
+    h('tbody', {}, ...body)));
+  return h('div', { class: 'page dashboard analytics' },
+    analyticsTabs(), analyticsFilters(d, false),
+    h('section', { class: 'card stack' },
+      h('div', { class: 'row between' }, h('h3', {}, `Agents, ${rangeText()}`), search),
+      table,
+      h('p', { class: 'meta' }, 'Each reply, resolution and rating counts for the person who gave it, so shared conversations are split fairly. Click an agent to see their profile.')));
+}
+
+async function agentProfileView(userId: string) {
+  const d = await call<any>('GET', `/v1/analytics/agents/${userId}?${analyticsQuery(false)}`);
+  const a = d.agent;
+  const back = myAnalyticsOnly() ? null : h('div', {}, h('button', { class: 'link-btn', onclick: () => { an.profile = null; render(); } }, '← All agents'));
+  const head = h('section', { class: 'card an-profile-head' },
+    avatar(a.name, 'lg'),
+    h('div', { class: 'grow' }, h('h2', { dir: 'auto' }, a.name),
+      h('div', { class: 'meta' }, `${a.role[0].toUpperCase()}${a.role.slice(1)} · ${a.removed ? 'Removed from the team' : a.available ? '● Available' : '○ Away'} · ${a.openNow} open now`)),
+    h('span', { class: 'meta' }, rangeText()));
+  const slaTag = (s: string | null) => (s ? h('span', { class: `sla-tag ${s}` }, s === 'met' ? 'Met' : 'Breached') : h('span', { class: 'meta' }, '—'));
+  const openConv = (id: string) => openConversation(id);
+  const rows = d.conversations.map((c: any) => h('tr', {
+    class: 'clickable', tabindex: '0', title: 'Open the conversation',
+    onclick: () => openConv(c.id), onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') openConv(c.id); },
+  },
+  h('td', { dir: 'auto' }, c.customer), h('td', {}, c.app), h('td', { class: 'num' }, when(c.createdAt)),
+  h('td', { class: 'num' }, String(c.replies)),
+  h('td', { class: 'num', title: c.firstResponseByThem ? 'They sent the first reply' : 'A teammate sent the first reply' },
+    `${duration(c.firstResponseSeconds)}${c.firstResponseSeconds !== null && !c.firstResponseByThem ? ' *' : ''}`),
+  h('td', { class: 'num', title: c.resolvedByThem ? 'They resolved it' : '' },
+    `${duration(c.resolutionSeconds)}${c.resolutionSeconds !== null && !c.resolvedByThem ? ' *' : ''}`),
+  h('td', { class: 'num' }, slaTag(c.sla)),
+  h('td', { class: 'num' }, c.rating ? `${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}` : '—'),
+  h('td', { class: 'num' }, [c.reopened ? 'Reopened' : '', c.transfers ? `${c.transfers} transfer${c.transfers > 1 ? 's' : ''}` : '', c.status === 'open' ? 'Open' : '']
+    .filter(Boolean).join(' · ') || '—')));
+  const convCard = h('section', { class: 'card stack' },
+    h('div', { class: 'row between' }, h('h3', {}, 'Conversations behind these figures'),
+      h('span', { class: 'meta' }, d.conversationCount > d.conversations.length ? `Latest ${d.conversations.length} of ${d.conversationCount}` : `${d.conversationCount} conversations`)),
+    d.conversations.length ? h('div', { class: 'table-scroll' }, h('table', { class: 'agents convs' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Customer'), h('th', {}, 'Channel'), h('th', {}, 'Started'), h('th', {}, 'Their replies'),
+        h('th', {}, 'First response'), h('th', {}, 'Resolution'), h('th', {}, 'SLA'), h('th', {}, 'Rating'), h('th', {}, 'Notes'))),
+      h('tbody', {}, ...rows))) : h('p', { class: 'meta' }, 'No conversations in this period.'),
+    h('p', { class: 'meta' }, '* done by a teammate in a conversation they also worked on. Click a row to open the conversation.'));
+  return h('div', { class: 'page dashboard analytics' },
+    analyticsTabs(), back, analyticsFilters(d, false), head,
+    h('section', { class: 'card stack' }, h('h3', {}, myAnalyticsOnly() ? 'Your performance' : 'Performance'),
+      kpiTiles(d.totals, d.previous, d, { team: false }),
+      h('p', { class: 'meta' }, 'Arrows compare with the same length of time just before. Volume is one figure among several: speed, targets met and ratings matter as much.')),
+    trendsCard(d.daily, 'Daily trends'), convCard);
 }
 
 async function settingsView() {
@@ -1240,7 +1450,11 @@ function workspaceForm(ws: any) {
           csatEnabled: !!f.get('csatEnabled'), businessHours,
           autoAssign: !!f.get('autoAssign'),
           maxOpenPerAgent: f.get('maxOpenPerAgent') ? Number(f.get('maxOpenPerAgent')) : null,
+          slaFirstResponseMinutes: Number(f.get('slaFirstResponseMinutes')),
+          slaResolutionMinutes: Math.round(Number(f.get('slaResolutionHours')) * 60),
+          agentAnalyticsEnabled: !!f.get('agentAnalyticsEnabled'),
         });
+        wsSettings = await call('GET', '/v1/workspace');
         saved.textContent = 'Saved.';
       } catch (err) { alert((err as Error).message); }
     },
@@ -1257,6 +1471,15 @@ function workspaceForm(ws: any) {
   h('h3', {}, 'Business hours'),
   h('label', { class: 'row' }, always, 'Always open'),
   tz, hoursTable,
+  h('h3', {}, 'Service targets and analytics'),
+  h('p', { class: 'meta' }, 'Targets decide when a conversation counts as "SLA met". With business hours set, time outside them is not counted.'),
+  h('div', { class: 'row wrap' },
+    h('label', { class: 'stack' }, 'First reply within (minutes)',
+      h('input', { type: 'number', name: 'slaFirstResponseMinutes', min: '1', max: '10080', required: true, value: ws.slaFirstResponseMinutes ?? 5, style: 'max-width:140px' })),
+    h('label', { class: 'stack' }, 'Resolved within (hours)',
+      h('input', { type: 'number', name: 'slaResolutionHours', min: '0.25', max: '720', step: '0.25', required: true, value: (ws.slaResolutionMinutes ?? 1440) / 60, style: 'max-width:140px' }))),
+  h('label', { class: 'row' }, h('input', { type: 'checkbox', name: 'agentAnalyticsEnabled', checked: !!ws.agentAnalyticsEnabled }),
+    'Let agents see their own performance (never their teammates)'),
   h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit' }, 'Save chat settings'), saved));
 }
 

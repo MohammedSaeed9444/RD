@@ -41,7 +41,7 @@ export class DashboardService {
 
   // ------------------------------------------------------------------ right now
 
-  private async now(tx: Tx) {
+  async now(tx: Tx) {
     const r = (await tx.query(
       `with open_convs as (
          select c.id, c.assignee_id,
@@ -180,7 +180,7 @@ export class DashboardService {
 
   // ------------------------------------------------------------------ needs attention
 
-  private async attention(tx: Tx, days: number) {
+  async attention(tx: Tx, days: number) {
     const unassigned = (await tx.query(
       `select c.id, c.created_at, cu.name, cu.kind,
               (select body from messages m where m.conversation_id = c.id and m.sender_type = 'customer' order by m.created_at desc limit 1) as preview
