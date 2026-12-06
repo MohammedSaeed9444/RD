@@ -725,7 +725,7 @@ function contactPanel(c: any, id: string) {
       !labels.length ? h('div', { class: 'meta' }, 'Admins can create labels in Settings.') : null),
     c.contactReason ? group('Contact reason', h('div', { dir: 'auto' }, c.contactReason.name)) : null,
     c.csat ? group('Rating', stars(c.csat.rating), c.csat.comment ? h('p', { dir: 'auto' }, c.csat.comment) : null) : null,
-    group('Tickets', ...c.tickets.map((t: any) => ticketRow(t)), newTicketForm(id, ticketPrefill(c))),
+    group('Tickets', newTicketForm(id, ticketPrefill(c)), ...c.tickets.map((t: any) => ticketRow(t))),
     c.previousConversations.length ? group('Previous conversations',
       ...c.previousConversations.map((p: any) => h('button', {
         class: 'prev', onclick: () => { selectedConv = p.id; inboxView = 'everything'; render(); },
