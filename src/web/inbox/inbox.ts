@@ -725,7 +725,7 @@ function contactPanel(c: any, id: string) {
       !labels.length ? h('div', { class: 'meta' }, 'Admins can create labels in Settings.') : null),
     c.contactReason ? group('Contact reason', h('div', { dir: 'auto' }, c.contactReason.name)) : null,
     c.csat ? group('Rating', stars(c.csat.rating), c.csat.comment ? h('p', { dir: 'auto' }, c.csat.comment) : null) : null,
-    group('Tickets', ...c.tickets.map((t: any) => ticketRow(t)), newTicketForm(id)),
+    group('Tickets', ...c.tickets.map((t: any) => ticketRow(t)), newTicketForm(id, ticketPrefill(c))),
     c.previousConversations.length ? group('Previous conversations',
       ...c.previousConversations.map((p: any) => h('button', {
         class: 'prev', onclick: () => { selectedConv = p.id; inboxView = 'everything'; render(); },
@@ -777,25 +777,66 @@ function ticketStatusControl(t: any) {
 }
 
 function ticketRow(t: any) {
-  return h('div', { class: 'card stack' },
-    h('div', {}, h('strong', {}, `#${t.number} `), t.title),
-    h('div', { class: 'row' }, badge(t.priority), ticketStatusControl({ ...t, conversationId: t.conversation_id ?? t.conversationId })));
+  const facts = ticketFacts(t);
+  return h('div', { class: 'ticket-row' },
+    h('div', { dir: 'auto' }, h('strong', {}, `#${t.number} `), t.title),
+    facts ? h('div', { class: 'meta', dir: 'auto' }, facts) : null,
+    h('div', { class: 'row' }, ticketStatusControl({ ...t, conversationId: t.conversation_id ?? t.conversationId })));
 }
 
-function newTicketForm(conversationId: string | null) {
+type TicketPrefill = { userType?: 'driver' | 'customer'; customerRef?: string; driverRef?: string; city?: string };
+
+const TICKET_STATUSES: Array<[string, string]> = [['open', 'Open'], ['in_progress', 'In progress'], ['pending', 'Pending'], ['resolved', 'Resolved']];
+
+/** What a conversation tells us for a new ticket: who the person is, and their ID in the company's systems. */
+function ticketPrefill(c: any): TicketPrefill {
+  const cu = c.customer;
+  const attrs: Record<string, unknown> = cu.attributes ?? {};
+  const isDriver = /captain|driver|كابتن|سائق/i.test(c.app?.name ?? '');
+  const ref = cu.kind === 'identified' ? String(cu.external_id ?? '') : '';
+  return {
+    userType: isDriver ? 'driver' : 'customer',
+    ...(isDriver ? { driverRef: ref } : { customerRef: ref }),
+    city: typeof attrs.city === 'string' ? attrs.city : undefined,
+  };
+}
+
+function newTicketForm(conversationId: string | null, prefill: TicketPrefill = {}) {
+  const field = (label: string, control: HTMLElement, cls = '') => h('label', { class: `tf-field ${cls}` }, h('span', { class: 'tf-label' }, label), control);
+  const userType = (value: 'driver' | 'customer', label: string) => h('label', { class: 'seg-option' },
+    h('input', { type: 'radio', name: 'userType', value, checked: (prefill.userType ?? 'customer') === value }), h('span', {}, label));
   return h('form', {
-    class: 'stack',
+    class: 'ticket-form',
     onsubmit: async (e: Event) => {
       e.preventDefault();
       const d = Object.fromEntries(new FormData(e.target as HTMLFormElement)) as Record<string, string>;
-      await call('POST', '/v1/tickets', { ...d, ...(conversationId ? { conversationId } : {}) }).catch((err) => alert(err.message));
+      const body: Record<string, string> = {};
+      for (const [k, v] of Object.entries(d)) if (v.trim()) body[k] = v.trim();
+      await call('POST', '/v1/tickets', { ...body, ...(conversationId ? { conversationId } : {}) }).catch((err) => alert(err.message));
       render();
     },
   },
-  h('input', { name: 'title', placeholder: 'New ticket title', required: true, 'aria-label': 'Ticket title' }),
-  h('div', { class: 'row ticket-submit' },
-    h('select', { name: 'priority', 'aria-label': 'Priority' }, ...['normal', 'high', 'urgent', 'low'].map((p) => h('option', { value: p }, p))),
-    h('button', { type: 'submit' }, 'Create ticket')));
+  reasons.length
+    ? field('Reason', h('select', { name: 'contactReasonId', required: true },
+      h('option', { value: '' }, 'Choose a reason…'), ...reasons.map((r) => h('option', { value: r.id }, r.name))), 'full')
+    : field('Title', h('input', { name: 'title', required: true, placeholder: 'What is the ticket about?' }), 'full'),
+  h('div', { class: 'tf-field full', role: 'radiogroup', 'aria-label': 'User' },
+    h('span', { class: 'tf-label' }, 'User'),
+    h('div', { class: 'seg' }, userType('driver', 'Driver'), userType('customer', 'Customer'))),
+  field('City', h('input', { name: 'city', value: prefill.city ?? '', maxlength: '100', dir: 'auto' }), 'full'),
+  field('Note', h('textarea', { name: 'description', rows: '3', dir: 'auto', placeholder: 'What happened?' }), 'full'),
+  field('Ride ID', h('input', { name: 'rideId', maxlength: '100' })),
+  field('Status', h('select', { name: 'status' }, ...TICKET_STATUSES.map(([v, l]) => h('option', { value: v }, l)))),
+  field('Customer ID', h('input', { name: 'customerRef', value: prefill.customerRef ?? '', maxlength: '100' })),
+  field('Driver ID', h('input', { name: 'driverRef', value: prefill.driverRef ?? '', maxlength: '100' })),
+  h('button', { type: 'submit', class: 'primary tf-submit' }, 'Create ticket'));
+}
+
+/** Who, where and which ride, in one line: "Driver · Baghdad · Ride 4821". */
+function ticketFacts(t: any): string {
+  const ride = t.rideId && !String(t.title ?? '').includes(`Ride ${t.rideId}`) ? `Ride ${t.rideId}` : null; // the title may already name it
+  return [t.userType === 'driver' ? 'Driver' : t.userType === 'customer' ? 'Customer' : null, t.city, ride]
+    .filter(Boolean).join(' · ');
 }
 
 // ------------------------------------------------------------------ tickets
@@ -807,8 +848,9 @@ async function ticketsView() {
   const items = list.map((t) => h('button', {
     class: 'item', 'aria-current': t.id === selectedTicket ? 'true' : undefined,
     onclick: () => { selectedTicket = t.id; render(); },
-  }, h('div', { class: 'row' }, h('strong', {}, `#${t.number}`), badge(t.status), badge(t.priority)),
-  h('div', { class: 'preview' }, t.title), h('div', { class: 'meta' }, `${memberName(t.assigneeId)} · ${when(t.createdAt)}`)));
+  }, h('div', { class: 'row' }, h('strong', {}, `#${t.number}`), badge(t.status)),
+  h('div', { class: 'preview', dir: 'auto' }, t.title),
+  h('div', { class: 'meta', dir: 'auto' }, [ticketFacts(t), memberName(t.assigneeId), when(t.createdAt)].filter(Boolean).join(' · '))));
 
   let detail: HTMLElement = h('div', { class: 'page' }, h('h2', {}, 'New ticket'), newTicketForm(null));
   if (selectedTicket) {
@@ -821,7 +863,13 @@ async function ticketsView() {
           onchange: (e: Event) => call('PATCH', `/v1/tickets/${t.id}`, { assigneeId: (e.target as HTMLSelectElement).value || null }).then(render),
         }, h('option', { value: '' }, 'Unassigned'), ...members.map((m) => h('option', { value: m.id, selected: m.id === t.assigneeId }, m.name))),
         t.conversationId ? h('button', { onclick: () => { view = 'conversations'; selectedConv = t.conversationId; inboxView = 'everything'; render(); } }, 'Open conversation') : null),
-      t.description ? h('p', {}, t.description) : null,
+      h('div', { class: 'ticket-facts' },
+        ...([
+          ['Reason', t.contactReason], ['User', t.userType === 'driver' ? 'Driver' : t.userType === 'customer' ? 'Customer' : null],
+          ['City', t.city], ['Ride ID', t.rideId], ['Customer ID', t.customerRef], ['Driver ID', t.driverRef],
+        ] as Array<[string, string | null]>).map(([k, v]) => h('div', { class: 'kv' }, h('span', { class: 'kv-label' }, k),
+          h('span', { class: `kv-value${v ? '' : ' muted'}`, dir: 'auto' }, v ?? '—')))),
+      t.description ? h('div', { class: 'stack' }, h('h3', {}, 'Note'), h('p', { class: 'ticket-note', dir: 'auto' }, t.description)) : null,
       h('h3', {}, 'History'),
       h('table', {}, ...t.events.map((ev: any) => h('tr', {}, h('td', {}, when(ev.created_at)), h('td', {}, ev.kind.replace('_', ' ')),
         h('td', {}, ev.actor_user_id ? memberName(ev.actor_user_id) : 'System'), h('td', {}, h('code', {}, JSON.stringify(ev.data)))))));

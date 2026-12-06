@@ -333,6 +333,37 @@ describe('inbox details', () => {
   });
 });
 
+describe('ticket details', () => {
+  test('a ticket keeps reason, user, city, note, ride, status and both IDs; the title comes from the reason', async () => {
+    const conv = await startChat(await customer('ticket-fields-1'), 'My ride was charged twice', 'ticket-fields-0001');
+    const reasons = (await req('GET', '/v1/contact-reasons', { token: owner.token })).body;
+    const res = await req('POST', '/v1/tickets', { token: owner.token, body: {
+      conversationId: conv, contactReasonId: reasons[0].id, userType: 'driver', city: 'بغداد',
+      description: 'Charged twice for one ride', rideId: 'R-4821', status: 'in_progress', customerRef: 'C-77', driverRef: 'D-12',
+    } });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.title, `${reasons[0].name} · Ride R-4821`);
+    const t = (await req('GET', `/v1/tickets/${res.body.id}`, { token: owner.token })).body;
+    assert.deepEqual(
+      [t.contactReason, t.userType, t.city, t.description, t.rideId, t.status, t.customerRef, t.driverRef],
+      [reasons[0].name, 'driver', 'بغداد', 'Charged twice for one ride', 'R-4821', 'in_progress', 'C-77', 'D-12']);
+    const found = (await req('GET', '/v1/tickets?q=R-4821', { token: owner.token })).body;
+    assert.ok(found.some((x: any) => x.id === t.id), 'tickets can be found by ride ID');
+  });
+
+  test('a ticket needs a title or a reason; unknown reasons and user types are refused', async () => {
+    const none = await req('POST', '/v1/tickets', { token: owner.token, body: { city: 'Basra' } });
+    assert.deepEqual([none.status, none.body.error], [400, 'title_or_reason_required']);
+    const unknown = await req('POST', '/v1/tickets', { token: owner.token, body: { contactReasonId: '01a00000-0000-7000-8000-000000000000' } });
+    assert.deepEqual([unknown.status, unknown.body.error], [400, 'unknown_reason']);
+    const badUser = await req('POST', '/v1/tickets', { token: owner.token, body: { title: 'x', userType: 'passenger' } });
+    assert.equal(badUser.status, 400);
+    const resolved = await req('POST', '/v1/tickets', { token: owner.token, body: { title: 'Already sorted', status: 'resolved' } });
+    assert.equal(resolved.body.status, 'resolved');
+    assert.ok(resolved.body.resolvedAt);
+  });
+});
+
 describe('read receipts and typing', () => {
   test('each side learns when the other has read the conversation', async () => {
     const session = await customer('read-1');

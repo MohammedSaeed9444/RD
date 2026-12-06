@@ -5,6 +5,7 @@ import { parse, uuid } from '../common/http';
 import { TicketsService } from './tickets.service';
 
 const priority = z.enum(['low', 'normal', 'high', 'urgent']);
+const shortText = z.string().trim().max(100).optional();
 
 @Controller('v1')
 @UseGuards(AgentGuard)
@@ -15,10 +16,17 @@ export class TicketsController {
   create(@Agent() agent: AgentContext, @Body() body: unknown) {
     return this.tickets.create(agent, parse(z.object({
       conversationId: uuid.optional(),
-      title: z.string().trim().min(1).max(300),
+      title: z.string().trim().min(1).max(300).optional(),
       description: z.string().max(20_000).optional(),
       priority: priority.default('normal'),
       assigneeId: uuid.optional(),
+      status: z.enum(['open', 'in_progress', 'pending', 'resolved']).optional(),
+      contactReasonId: uuid.optional(),
+      userType: z.enum(['driver', 'customer']).optional(),
+      city: shortText,
+      rideId: shortText,
+      customerRef: shortText,
+      driverRef: shortText,
     }), body));
   }
 

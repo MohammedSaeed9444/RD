@@ -288,7 +288,9 @@ export class ConversationsService {
       after(() => this.realtime.server.to(`customer:${conv.customer_id}`).emit('conversation.read', { conversationId: id, by: 'agent', at: conv.agent_last_read }));
       const customer = await tx.query('select id, kind, external_id, name, email, attributes, last_seen_at from customers where id = $1', [conv.customer_id]);
       const messages = await tx.query('select * from messages where conversation_id = $1 and deleted_at is null order by created_at limit 1000', [id]);
-      const tickets = await tx.query('select id, number, title, status, priority, assignee_id from tickets where conversation_id = $1 order by created_at', [id]);
+      const tickets = await tx.query(
+        `select id, number, title, status, priority, assignee_id, user_type as "userType", city, ride_id as "rideId"
+         from tickets where conversation_id = $1 order by created_at`, [id]);
       const labels = await tx.query(
         'select l.id, l.name, l.color from conversation_labels cl join labels l on l.id = cl.label_id where cl.conversation_id = $1 order by l.name', [id]);
       const csat = await tx.query('select rating, comment, created_at from csat_responses where conversation_id = $1', [id]);
