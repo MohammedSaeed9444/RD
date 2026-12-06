@@ -291,9 +291,9 @@ pre { background: var(--soft); border: 1px solid var(--line); padding: 10px; bor
 .reason-dialog::backdrop { background: rgba(17, 24, 39, .45); }
 .reason-dialog h3 { margin: 0; }
 .reason-list { display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; margin: 6px 0; }
-.reason-option { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
-.reason-option:hover { background: var(--hover); }
-.reason-option:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+.reason-option { display: block; width: 100%; text-align: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--surface); box-shadow: none; font-weight: 400; cursor: pointer; }
+.reason-option:hover, .reason-option:focus-visible { border-color: var(--brand); background: var(--brand-soft); }
 
 /* Dashboard */
 .page.dashboard { max-width: 1180px; }

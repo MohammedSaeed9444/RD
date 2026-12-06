@@ -430,42 +430,40 @@ async function pickContactReason(): Promise<string | undefined | null> {
   await loadLookups().catch(() => {});
   if (!reasons.length) return undefined;
   return new Promise((done) => {
-    let chosen: string | null = null;
     const dialog = h('dialog', { class: 'reason-dialog', 'aria-labelledby': 'reason-title' }) as HTMLDialogElement;
-    const ok = h('button', { class: 'primary', type: 'submit', disabled: true }, 'Resolve') as HTMLButtonElement;
-    const list = h('div', { class: 'reason-list', role: 'radiogroup', 'aria-label': 'Contact reason' });
+    const finish = (value: string | null) => { dialog.close(); dialog.remove(); done(value); };
+    // Clicking a reason resolves at once; there is no separate confirm step.
+    const list = h('div', { class: 'reason-list', role: 'list', 'aria-label': 'Contact reason' });
     const draw = (q: string) => {
       const shown = reasons.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase()));
-      list.replaceChildren(...(shown.length ? shown.map((r) => h('label', { class: 'reason-option' },
-        h('input', {
-          type: 'radio', name: 'reason', value: r.id, checked: r.id === chosen,
-          onchange: () => { chosen = r.id; ok.disabled = false; },
-        }),
-        h('span', { dir: 'auto' }, r.name))) : [h('p', { class: 'meta' }, 'No reason matches.')]));
+      list.replaceChildren(...(shown.length ? shown.map((r) => h('button', {
+        type: 'button', class: 'reason-option', role: 'listitem', dir: 'auto', onclick: () => finish(r.id),
+      }, r.name)) : [h('p', { class: 'meta' }, 'No reason matches.')]));
     };
     const search = reasons.length > 6 ? h('input', {
       type: 'search', placeholder: 'Search reasons', 'aria-label': 'Search reasons',
       oninput: (e: Event) => draw((e.target as HTMLInputElement).value),
+      onkeydown: (e: KeyboardEvent) => {
+        // Enter picks the only match.
+        const only = list.querySelectorAll('button');
+        if (e.key === 'Enter' && only.length === 1) { e.preventDefault(); (only[0] as HTMLButtonElement).click(); }
+      },
     }) : null;
     draw('');
-    const finish = (value: string | null) => { dialog.close(); dialog.remove(); done(value); };
-    dialog.append(h('form', {
-      class: 'stack', method: 'dialog',
-      onsubmit: (e: Event) => { e.preventDefault(); if (chosen) finish(chosen); },
-    },
-    h('h3', { id: 'reason-title' }, 'Why did the customer contact us?'),
-    h('p', { class: 'meta' }, 'Choose a reason to resolve this conversation.'),
-    search, list,
-    h('div', { class: 'row between' },
-      auth!.role !== 'agent' ? h('button', {
-        type: 'button', class: 'link',
-        onclick: () => { finish(null); view = 'settings'; render(); setTimeout(() => document.getElementById('contact-reasons')?.scrollIntoView(), 300); },
-      }, 'Edit reasons') : h('span', {}),
-      h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => finish(null) }, 'Cancel'), ok))));
+    dialog.append(h('div', { class: 'stack' },
+      h('h3', { id: 'reason-title' }, 'Why did the customer contact us?'),
+      h('p', { class: 'meta' }, 'Click a reason to resolve the conversation.'),
+      search, list));
+    // Escape, or a click anywhere outside the list, goes back to the conversation.
     dialog.addEventListener('cancel', (e) => { e.preventDefault(); finish(null); });
+    dialog.addEventListener('click', (e) => {
+      const r = dialog.getBoundingClientRect();
+      const outside = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      if (e.target === dialog && outside) finish(null);
+    });
     document.body.append(dialog);
     dialog.showModal();
-    (search ?? list.querySelector('input'))?.focus();
+    (search ?? list.querySelector('button'))?.focus();
   });
 }
 
