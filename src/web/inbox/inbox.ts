@@ -481,9 +481,6 @@ async function conversationDetail(id: string) {
     try {
       const res = to === 'resolved' ? await resolveConversation(id) : await call('POST', `/v1/conversations/${id}/status`, { to });
       if (!res) return;
-      if (res.openTickets?.length) {
-        alert(`Resolved. These tickets are still open:\n${res.openTickets.map((t: any) => `#${t.number} ${t.title} (${t.status})`).join('\n')}`);
-      }
     } catch (e) { alert((e as Error).message); }
     render();
   };
