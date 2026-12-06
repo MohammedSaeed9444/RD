@@ -625,9 +625,10 @@ function contactPanel(c: any, id: string) {
   const attrs: Record<string, unknown> = cu.attributes ?? {};
   const phone = typeof attrs.phone === 'string' ? attrs.phone : null;
 
-  const info = editingContact
+  const idLine = cu.kind === 'identified' ? `Signed in · ${cu.external_id}` : cu.name ? 'Name from the website · not verified' : 'Visitor (not signed in)';
+  const head = editingContact
     ? h('form', {
-      class: 'stack',
+      class: 'contact-head stack',
       onsubmit: async (e: Event) => {
         e.preventDefault();
         const d = Object.fromEntries(new FormData(e.target as HTMLFormElement)) as Record<string, string>;
@@ -643,38 +644,54 @@ function contactPanel(c: any, id: string) {
     h('label', { class: 'stack' }, 'Phone', h('input', { name: 'phone', type: 'tel', value: phone ?? '' })),
     h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit' }, 'Save'),
       h('button', { type: 'button', onclick: () => { editingContact = false; render(); } }, 'Cancel')))
-    : h('div', { class: 'contact' },
+    : h('div', { class: 'contact-head' },
       avatar(customerName(cu), 'lg'),
-      h('div', { class: 'grow' },
-        h('div', { class: 'row between' }, h('strong', { dir: 'auto' }, customerName(cu)),
-          h('button', { class: 'link', onclick: () => { editingContact = true; render(); } }, 'Edit')),
-        h('div', { class: 'meta', title: cu.kind === 'guest' && cu.name ? 'The website sent this name; RD has not verified who the person is.' : '' },
-          cu.kind === 'identified' ? `Signed in · ${cu.external_id}` : cu.name ? 'Name from the website · not verified' : 'Visitor (not signed in)'),
-        h('div', { class: 'contact-line' }, '✉ ', cu.email ?? h('span', { class: 'meta' }, 'Not available')),
-        h('div', { class: 'contact-line' }, '☎ ', phone ?? h('span', { class: 'meta' }, 'Not available'))));
+      h('div', { class: 'grow contact-name' },
+        h('strong', { dir: 'auto' }, customerName(cu)),
+        h('div', {
+          class: 'meta ellipsis',
+          title: cu.kind === 'guest' && cu.name ? 'The website sent this name; RD has not verified who the person is.' : idLine,
+        }, idLine)),
+      h('button', { class: 'link', onclick: () => { editingContact = true; render(); } }, 'Edit'));
 
   const props = Object.entries(attrs).filter(([k, v]) => k !== 'phone' && v !== null && typeof v !== 'object');
-  const panel = (title: string, ...children: Child[]) => h('section', { class: 'panel' }, h('h3', {}, title), ...children);
+  /** A titled group: the title sits above a white card, as in the rest of the side panel. */
+  const group = (title: string, ...children: Child[]) =>
+    h('section', { class: 'side-group' }, h('h3', {}, title), h('div', { class: 'side-card' }, ...children));
+  const kv = (label: string, value: Child, cls = '') =>
+    h('div', { class: 'kv' }, h('span', { class: 'kv-label' }, label), h('span', { class: `kv-value ${cls}`, dir: 'auto' }, value));
 
   return h('aside', { class: 'side', 'aria-label': 'Contact and conversation details' },
-    panel('Contact info', info),
-    props.length ? panel('Contact properties', h('dl', { class: 'props' },
-      ...props.flatMap(([k, v]) => [h('dt', {}, PROPERTY_LABELS[k] ?? humanize(k)), h('dd', { dir: 'auto' }, String(v))]))) : null,
-    panel('Labels',
-      h('div', { class: 'row' }, ...c.labels.map((l: any) => labelChip(l, () => toggleLabel(id, l.id, false)))),
+    head,
+    h('section', { class: 'side-group' }, h('div', { class: 'side-card' },
+      kv('Email', cu.email ?? 'Not available', cu.email ? '' : 'muted'),
+      kv('Phone', phone ?? 'Not available', phone ? '' : 'muted'))),
+    props.length ? group('Contact properties',
+      ...props.map(([k, v]) => kv(PROPERTY_LABELS[k] ?? humanize(k), String(v), statusTone(String(v))))) : null,
+    group('Labels',
+      c.labels.length ? h('div', { class: 'row wrap' }, ...c.labels.map((l: any) => labelChip(l, () => toggleLabel(id, l.id, false)))) : null,
       labels.filter((l) => !c.labels.some((x: any) => x.id === l.id)).length ? h('select', {
         'aria-label': 'Add a label', onchange: (e: Event) => toggleLabel(id, (e.target as HTMLSelectElement).value, true),
       }, h('option', { value: '' }, '+ Add label'),
       ...labels.filter((l) => !c.labels.some((x: any) => x.id === l.id)).map((l) => h('option', { value: l.id }, l.name))) : null,
       !labels.length ? h('div', { class: 'meta' }, 'Admins can create labels in Settings.') : null),
-    c.contactReason ? panel('Contact reason', h('div', { dir: 'auto' }, c.contactReason.name)) : null,
-    c.csat ? panel('Rating', stars(c.csat.rating), c.csat.comment ? h('p', { dir: 'auto' }, c.csat.comment) : null) : null,
-    panel('Tickets', ...c.tickets.map((t: any) => ticketRow(t)), newTicketForm(id)),
-    c.previousConversations.length ? panel('Previous conversations',
+    c.contactReason ? group('Contact reason', h('div', { dir: 'auto' }, c.contactReason.name)) : null,
+    c.csat ? group('Rating', stars(c.csat.rating), c.csat.comment ? h('p', { dir: 'auto' }, c.csat.comment) : null) : null,
+    group('Tickets', ...c.tickets.map((t: any) => ticketRow(t)), newTicketForm(id)),
+    c.previousConversations.length ? group('Previous conversations',
       ...c.previousConversations.map((p: any) => h('button', {
         class: 'prev', onclick: () => { selectedConv = p.id; inboxView = 'everything'; render(); },
       }, h('div', { class: 'row between' }, badge(p.status), h('span', { class: 'meta' }, ago(p.createdAt))),
       h('div', { class: 'preview', dir: 'auto' }, p.firstMessage ?? '')))) : null);
+}
+
+/** Colours status-like property values an app sends, such as a captain's registration status. */
+function statusTone(value: string): string {
+  const v = value.trim().toLowerCase();
+  if (['approved', 'active', 'verified', 'enabled', 'yes', 'true'].includes(v)) return 'good';
+  if (['pending', 'in review', 'review', 'waiting'].includes(v)) return 'warn';
+  if (['rejected', 'blocked', 'suspended', 'banned', 'disabled', 'inactive'].includes(v)) return 'bad';
+  return '';
 }
 
 function toggleLabel(conversationId: string, labelId: string, on: boolean) {
@@ -728,8 +745,9 @@ function newTicketForm(conversationId: string | null) {
     },
   },
   h('input', { name: 'title', placeholder: 'New ticket title', required: true, 'aria-label': 'Ticket title' }),
-  h('select', { name: 'priority', 'aria-label': 'Priority' }, ...['normal', 'high', 'urgent', 'low'].map((p) => h('option', { value: p }, p))),
-  h('button', { type: 'submit' }, 'Create ticket'));
+  h('div', { class: 'row ticket-submit' },
+    h('select', { name: 'priority', 'aria-label': 'Priority' }, ...['normal', 'high', 'urgent', 'low'].map((p) => h('option', { value: p }, p))),
+    h('button', { type: 'submit' }, 'Create ticket')));
 }
 
 // ------------------------------------------------------------------ tickets
