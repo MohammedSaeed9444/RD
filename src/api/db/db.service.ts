@@ -3,6 +3,7 @@ import { Pool, PoolClient } from 'pg';
 import { config, pgConnection } from '../config';
 
 export type Tx = PoolClient;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Registers work to run only after the transaction commits (events, emails). */
 export type AfterCommit = (fn: () => unknown) => void;
 
@@ -33,8 +34,13 @@ export class Db implements OnModuleDestroy {
     const pending: Array<() => unknown> = [];
     let result: T;
     try {
-      await client.query('begin');
-      if (workspaceId) await client.query(`select set_config('app.workspace_id', $1, true)`, [workspaceId]);
+      // One round trip to the database: start the transaction and scope it to the workspace together.
+      if (workspaceId) {
+        if (!UUID.test(workspaceId)) throw new Error('bad workspace id');
+        await client.query(`begin; select set_config('app.workspace_id', '${workspaceId}', true)`);
+      } else {
+        await client.query('begin');
+      }
       result = await fn(client, (cb) => pending.push(cb));
       await client.query('commit');
     } catch (err) {

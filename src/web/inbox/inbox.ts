@@ -355,6 +355,10 @@ function replyDot(state: string | null | undefined) {
 }
 
 async function conversationsView() {
+  // The open conversation loads at the same time as the list, not after it.
+  const openId = selectedConv;
+  const detailData = openId ? call('GET', `/v1/conversations/${openId}`) : null;
+  detailData?.catch(() => {});
   const [list, c, appList] = await Promise.all([
     call<any[]>('GET', `/v1/conversations?${viewParams()}`),
     call('GET', '/v1/conversations/counts'),
@@ -392,7 +396,8 @@ async function conversationsView() {
         cv.lastSender === 'agent' ? h('span', { class: 'replied', title: 'Last reply was from your team', 'aria-label': 'Replied' }, '↩') : null,
         cv.assigneeId ? h('span', { title: `Assigned to ${memberName(cv.assigneeId)}` }, avatar(memberName(cv.assigneeId), 'sm')) : null)))));
 
-  const detail = selectedConv ? await conversationDetail(selectedConv) : h('div', { class: 'empty detail-empty' }, 'Select a conversation');
+  const detail = selectedConv ? await conversationDetail(selectedConv, selectedConv === openId ? detailData! : undefined)
+    : h('div', { class: 'empty detail-empty' }, 'Select a conversation');
   return h('div', { class: 'layout' },
     h('section', { class: 'list', 'aria-label': 'Conversations' },
       h('div', { class: 'list-head' },
@@ -478,8 +483,8 @@ async function resolveConversation(id: string) {
   return call('POST', `/v1/conversations/${id}/status`, reasonId ? { to: 'resolved', reasonId } : { to: 'resolved' });
 }
 
-async function conversationDetail(id: string) {
-  const c = await call('GET', `/v1/conversations/${id}`);
+async function conversationDetail(id: string, data?: Promise<any>) {
+  const c = await (data ?? call('GET', `/v1/conversations/${id}`));
   const custName = customerName(c.customer);
   const setStatus = async (to: string) => {
     try {

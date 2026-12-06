@@ -23,6 +23,20 @@ interface NewMessage {
   clientMessageId?: string;
 }
 
+
+/**
+ * Timestamps inside JSON built by the database arrive as text in Postgres format
+ * ("2026-12-06T04:21:17.123456+00:00"); turn them into Dates like ordinary columns,
+ * so every API response formats them the same way.
+ */
+function jsonDates<T extends Record<string, any>>(row: T): T {
+  const out: Record<string, any> = { ...row };
+  for (const k of Object.keys(out)) {
+    if (/(_at|_read|_since)$/.test(k) && typeof out[k] === 'string') out[k] = new Date(out[k]);
+  }
+  return out as T;
+}
+
 @Injectable()
 export class ConversationsService {
   constructor(
@@ -282,40 +296,51 @@ export class ConversationsService {
 
   async getForAgent(agent: AgentContext, id: string) {
     return this.db.tenant(agent.workspaceId, async (tx, after) => {
-      const conv = (await tx.query('update conversations set agent_last_read = now() where id = $1 returning *', [id])).rows[0];
-      if (!conv) fail(404, 'not_found');
+      // Everything the conversation page shows, in one query: the database is a round trip away.
+      const row = (await tx.query(
+        `with conv as (update conversations set agent_last_read = now() where id = $1 returning *)
+         select row_to_json(conv) as conv,
+           (select row_to_json(x) from (select id, kind, external_id, name, email, attributes, last_seen_at
+                                        from customers where id = conv.customer_id) x) as customer,
+           (select coalesce(json_agg(m order by m.created_at), '[]') from (
+              select id, conversation_id, sender_type, sender_user_id, body, is_internal, client_message_id, created_at
+              from messages where conversation_id = $1 and deleted_at is null order by created_at limit 1000) m) as messages,
+           (select coalesce(json_agg(t order by t.created_at), '[]') from (
+              select t.id, t.number, t.title, t.status, t.priority, t.assignee_id, t.user_type as "userType", t.city, t.ride_id as "rideId",
+                     cr.name as "contactReason", t.created_at
+              from tickets t left join contact_reasons cr on cr.id = t.contact_reason_id where t.conversation_id = $1) t) as tickets,
+           (select coalesce(json_agg(l order by l.name), '[]') from (
+              select l.id, l.name, l.color from conversation_labels cl join labels l on l.id = cl.label_id where cl.conversation_id = $1) l) as labels,
+           (select row_to_json(s) from (select rating, comment, created_at from csat_responses where conversation_id = $1) s) as csat,
+           (select row_to_json(a) from (select name, platform from apps where id = conv.app_id) a) as app,
+           (select row_to_json(r) from (select id, name from contact_reasons where id = conv.contact_reason_id) r) as reason,
+           (select coalesce(json_agg(e order by e.created_at), '[]') from (
+              select kind, actor_type, actor_user_id, from_status, to_status, data, created_at
+              from conversation_events where conversation_id = $1) e) as events,
+           (select coalesce(json_agg(p order by p.created_at desc), '[]') from (
+              select c.id, c.status, c.created_at,
+                (select body from messages m where m.conversation_id = c.id and not m.is_internal order by m.created_at limit 1) as first_body
+              from conversations c where c.customer_id = conv.customer_id and c.id <> $1 order by c.created_at desc limit 10) p) as previous
+         from conv`, [id])).rows[0];
+      if (!row) fail(404, 'not_found');
+      const conv = jsonDates(row.conv);
       // Read receipt for the customer's widget.
       after(() => this.realtime.server.to(`customer:${conv.customer_id}`).emit('conversation.read', { conversationId: id, by: 'agent', at: conv.agent_last_read }));
-      const customer = await tx.query('select id, kind, external_id, name, email, attributes, last_seen_at from customers where id = $1', [conv.customer_id]);
-      const messages = await tx.query('select * from messages where conversation_id = $1 and deleted_at is null order by created_at limit 1000', [id]);
-      const tickets = await tx.query(
-        `select t.id, t.number, t.title, t.status, t.priority, t.assignee_id, t.user_type as "userType", t.city, t.ride_id as "rideId",
-                cr.name as "contactReason"
-         from tickets t left join contact_reasons cr on cr.id = t.contact_reason_id
-         where t.conversation_id = $1 order by t.created_at`, [id]);
-      const labels = await tx.query(
-        'select l.id, l.name, l.color from conversation_labels cl join labels l on l.id = cl.label_id where cl.conversation_id = $1 order by l.name', [id]);
-      const csat = await tx.query('select rating, comment, created_at from csat_responses where conversation_id = $1', [id]);
-      const app = await tx.query('select name, platform from apps where id = $1', [conv.app_id]);
-      const reason = conv.contact_reason_id
-        ? (await tx.query('select id, name from contact_reasons where id = $1', [conv.contact_reason_id])).rows[0] ?? null
-        : null;
-      const events = await tx.query(
-        `select kind, actor_type, actor_user_id, from_status, to_status, data, created_at
-         from conversation_events where conversation_id = $1 order by created_at`, [id]);
-      const previous = await tx.query(
-        `select c.id, c.status, c.created_at,
-           (select body from messages m where m.conversation_id = c.id and not m.is_internal order by m.created_at limit 1) as first_body
-         from conversations c where c.customer_id = $1 and c.id <> $2 order by c.created_at desc limit 10`, [conv.customer_id, id]);
       return {
-        ...toConversation(conv), customer: customer.rows[0], messages: messages.rows.map(toMessage),
-        tickets: tickets.rows, labels: labels.rows, csat: csat.rows[0] ?? null,
-        app: app.rows[0], contactReason: reason,
-        events: events.rows.map((e) => ({
-          kind: e.kind, actorType: e.actor_type, actorUserId: e.actor_user_id,
-          fromStatus: e.from_status, toStatus: e.to_status, data: e.data, createdAt: e.created_at,
-        })),
-        previousConversations: previous.rows.map((p) => ({ id: p.id, status: p.status, createdAt: p.created_at, firstMessage: p.first_body })),
+        ...toConversation(conv), customer: jsonDates(row.customer), messages: row.messages.map((m: any) => toMessage(jsonDates(m))),
+        tickets: row.tickets.map(({ created_at: _, ...t }: any) => t), labels: row.labels, csat: row.csat ? jsonDates(row.csat) : null,
+        app: row.app, contactReason: row.reason,
+        events: row.events.map((raw: any) => {
+          const e = jsonDates(raw);
+          return {
+            kind: e.kind, actorType: e.actor_type, actorUserId: e.actor_user_id,
+            fromStatus: e.from_status, toStatus: e.to_status, data: e.data, createdAt: e.created_at,
+          };
+        }),
+        previousConversations: row.previous.map((raw: any) => {
+          const p = jsonDates(raw);
+          return { id: p.id, status: p.status, createdAt: p.created_at, firstMessage: p.first_body };
+        }),
       };
     });
   }
