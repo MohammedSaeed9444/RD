@@ -411,11 +411,3 @@ table.convs td:first-child { max-width: 180px; overflow: hidden; text-overflow: 
 .sidebar .logout-btn:hover { color: var(--red); background: var(--red-soft); }
 .sidebar .side-me { width: 40px; height: 40px; display: grid; place-items: center; }
 .bubble-row.pending .msg { opacity: .7; }
-
-/* Workspace switcher, shown when the person belongs to more than one workspace.
-   The dot says conversations are waiting for them in another workspace. */
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.ws-switch { position: relative; display: inline-flex; align-items: center; }
-.ws-switch select { height: 30px; max-width: 240px; padding: 0 10px; border-radius: 8px; font-weight: 500; }
-.ws-switch.waiting select { border-color: var(--red); }
-.ws-dot { position: absolute; top: -3px; right: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px var(--surface); }
