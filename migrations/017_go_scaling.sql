@@ -24,6 +24,7 @@ create index workspace_members_pick_idx on workspace_members (workspace_id, open
 
 -- ---------------------------------------------------------------------------
 -- Running counts, 16 shards per workspace: totals are the sum of the shards.
+-- Each transaction writes only the shard picked by its transaction id.
 create table conversation_counts (
   workspace_id    uuid not null references workspaces(id),
   shard           smallint not null check (shard between 0 and 15),
@@ -70,6 +71,12 @@ begin
     if new_open then new_who := new.assignee_id; end if;
   end if;
   if old_who is distinct from new_who then
+    -- Moving a conversation between two members locks both rows in user_id
+    -- order, so two opposite moves cannot deadlock.
+    if old_who is not null and new_who is not null then
+      perform 1 from workspace_members where workspace_id = ws and user_id in (old_who, new_who)
+      order by user_id for update;
+    end if;
     if old_who is not null then
       update workspace_members set open_count = greatest(open_count - 1, 0) where workspace_id = ws and user_id = old_who;
     end if;
@@ -81,7 +88,10 @@ begin
   d_un := new_un::int - old_un::int;
   if d_all <> 0 or d_un <> 0 then
     insert into conversation_counts (workspace_id, shard, open_all, open_unassigned)
-    values (ws, floor(random() * 16)::smallint, d_all, d_un)
+    -- One shard per transaction (from its id): creating and assigning a chat in
+    -- one transaction updates the same row twice instead of locking two rows in
+    -- random order, which deadlocked under load.
+    values (ws, (txid_current() % 16)::smallint, d_all, d_un)
     on conflict (workspace_id, shard) do update
       set open_all = conversation_counts.open_all + excluded.open_all,
           open_unassigned = conversation_counts.open_unassigned + excluded.open_unassigned;
