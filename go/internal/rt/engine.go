@@ -46,11 +46,18 @@ func sid() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+// Idle sockets must stay small (10k+ per instance): a 1 KB read buffer per
+// connection, and write buffers borrowed from a shared pool only while a
+// message is being written.
 var upgrader = websocket.Upgrader{
-	ReadBufferSize:  4096,
+	ReadBufferSize:  1024,
 	WriteBufferSize: 4096,
+	WriteBufferPool: &sync.Pool{},
 	CheckOrigin:     func(*http.Request) bool { return true },
 }
+
+// maxQueued packets may wait for a websocket client; past that it is cut off.
+const maxQueued = 512
 
 // conn is one Engine.IO session.
 type conn struct {
@@ -60,7 +67,8 @@ type conn struct {
 	mu        sync.Mutex
 	closed    bool
 	ws        *websocket.Conn // set once the session runs on a websocket
-	wsOut     chan string
+	wsQ       []string        // packets waiting for the websocket writer
+	writing   bool            // a writer goroutine is draining wsQ
 	upgrading bool
 	buf       []string      // polling: packets waiting for the next GET
 	notify    chan struct{} // polling: wakes a waiting GET
@@ -68,7 +76,49 @@ type conn struct {
 	done      chan struct{}
 
 	lastPong time.Time
+	hb       *time.Timer // heartbeat: a timer, not a goroutine per connection
 	sock     *Socket
+}
+
+// wsPush queues a packet for the websocket (c.mu held). A writer goroutine
+// exists only while there is something to write, so idle sockets have none.
+func (c *conn) wsPush(packet string) {
+	if len(c.wsQ) >= maxQueued {
+		// A client that cannot keep up is cut off rather than buffered forever.
+		go c.close("slow consumer")
+		return
+	}
+	c.wsQ = append(c.wsQ, packet)
+	if !c.writing {
+		c.writing = true
+		go c.flushWS(c.ws)
+	}
+}
+
+func (c *conn) flushWS(ws *websocket.Conn) {
+	for {
+		c.mu.Lock()
+		if c.closed || c.ws != ws || len(c.wsQ) == 0 {
+			if c.ws == ws {
+				c.wsQ = nil // let the backing array go
+			}
+			c.writing = false
+			c.mu.Unlock()
+			return
+		}
+		p := c.wsQ[0]
+		c.wsQ[0] = ""
+		c.wsQ = c.wsQ[1:]
+		c.mu.Unlock()
+		_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if err := ws.WriteMessage(websocket.TextMessage, []byte(p)); err != nil {
+			c.mu.Lock()
+			c.writing = false
+			c.mu.Unlock()
+			c.close("transport error")
+			return
+		}
+	}
 }
 
 func (c *conn) send(packet string) {
@@ -78,12 +128,7 @@ func (c *conn) send(packet string) {
 		return
 	}
 	if c.ws != nil && !c.upgrading {
-		select {
-		case c.wsOut <- packet:
-		default:
-			// A client that cannot keep up is cut off rather than buffered forever.
-			go c.close("slow consumer")
-		}
+		c.wsPush(packet)
 		return
 	}
 	c.buf = append(c.buf, packet)
@@ -102,6 +147,9 @@ func (c *conn) close(reason string) {
 	c.closed = true
 	ws := c.ws
 	close(c.done)
+	if c.hb != nil {
+		c.hb.Stop()
+	}
 	c.mu.Unlock()
 	if ws != nil {
 		_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
@@ -133,25 +181,26 @@ func (c *conn) handlePacket(p string) {
 	}
 }
 
-// heartbeat sends pings and closes the session when pongs stop.
-func (c *conn) heartbeat() {
-	t := time.NewTicker(c.srv.opt.PingInterval)
-	defer t.Stop()
-	for {
-		select {
-		case <-c.done:
-			return
-		case <-t.C:
-			c.mu.Lock()
-			late := time.Since(c.lastPong) > c.srv.opt.PingInterval+c.srv.opt.PingTimeout
-			c.mu.Unlock()
-			if late {
-				c.close("ping timeout")
-				return
-			}
-			c.send(string(pPing))
-		}
+// beat runs from the heartbeat timer: it closes the session when pongs have
+// stopped, otherwise sends a ping and waits for the next interval.
+func (c *conn) beat() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
 	}
+	late := time.Since(c.lastPong) > c.srv.opt.PingInterval+c.srv.opt.PingTimeout
+	c.mu.Unlock()
+	if late {
+		c.close("ping timeout")
+		return
+	}
+	c.send(string(pPing))
+	c.mu.Lock()
+	if !c.closed {
+		c.hb.Reset(c.srv.opt.PingInterval)
+	}
+	c.mu.Unlock()
 }
 
 // ------------------------------------------------------------------ HTTP entry
@@ -227,7 +276,9 @@ func (s *Server) newConn() *conn {
 	s.mu.Lock()
 	s.conns[c.id] = c
 	s.mu.Unlock()
-	go c.heartbeat()
+	c.mu.Lock()
+	c.hb = time.AfterFunc(s.opt.PingInterval, c.beat)
+	c.mu.Unlock()
 	return c
 }
 
@@ -312,14 +363,13 @@ func (s *Server) serveWebsocket(w http.ResponseWriter, r *http.Request, id strin
 		return
 	}
 	ws.SetReadLimit(int64(s.opt.MaxPayload))
-	out := make(chan string, 512)
 	if c == nil {
 		// Straight to websocket: the open packet goes first.
 		c = s.newConn()
 		c.mu.Lock()
-		c.ws, c.wsOut = ws, out
+		c.ws = ws
+		c.wsPush(string(pOpen) + s.handshake(c.id, []string{}))
 		c.mu.Unlock()
-		out <- string(pOpen) + s.handshake(c.id, []string{})
 	} else {
 		c.mu.Lock()
 		if c.ws != nil {
@@ -327,26 +377,12 @@ func (s *Server) serveWebsocket(w http.ResponseWriter, r *http.Request, id strin
 			_ = ws.Close()
 			return
 		}
-		c.ws, c.wsOut, c.upgrading = ws, out, true
+		c.ws, c.upgrading = ws, true
 		c.mu.Unlock()
 	}
-	go wsWriter(c, ws, out)
-	wsReader(c, ws)
-}
-
-func wsWriter(c *conn, ws *websocket.Conn, out chan string) {
-	for {
-		select {
-		case p := <-out:
-			_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := ws.WriteMessage(websocket.TextMessage, []byte(p)); err != nil {
-				c.close("transport error")
-				return
-			}
-		case <-c.done:
-			return
-		}
-	}
+	// The reader gets its own goroutine and the HTTP handler returns, so an idle
+	// socket keeps one small stack instead of the whole net/http call chain.
+	go wsReader(c, ws)
 }
 
 func wsReader(c *conn, ws *websocket.Conn) {
@@ -359,7 +395,7 @@ func wsReader(c *conn, ws *websocket.Conn) {
 			if upgrading {
 				// A failed probe leaves the polling session as it was.
 				c.mu.Lock()
-				c.ws, c.wsOut, c.upgrading = nil, nil, false
+				c.ws, c.wsQ, c.upgrading = nil, nil, false
 				c.mu.Unlock()
 				return
 			}
@@ -373,7 +409,9 @@ func wsReader(c *conn, ws *websocket.Conn) {
 		if upgrading {
 			switch {
 			case p == "2probe":
-				c.wsOut <- "3probe"
+				c.mu.Lock()
+				c.wsPush("3probe")
+				c.mu.Unlock()
 				// Let the waiting poll return so the client can pause polling.
 				c.mu.Lock()
 				c.buf = append(c.buf, string(pNoop))
