@@ -311,7 +311,7 @@ func (a *App) messagesForCustomer(ctx context.Context, w *WidgetCtx, convID stri
 			return err
 		}
 		rows, err := tx.Query(`select `+msgCols+` from messages where conversation_id = $1 and not is_internal and deleted_at is null
-		  and ($2::timestamptz is null or created_at > $2) order by created_at limit 500`, convID, after)
+		  and ($2::timestamptz is null or created_at > $2) order by created_at, id limit 500`, convID, after)
 		if err != nil {
 			return err
 		}

@@ -12,23 +12,49 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/scrypt"
 )
 
 // UUIDv7 is a time-ordered UUID, so primary keys sort by creation time.
+// Within one process the ids are strictly increasing, even inside the same
+// millisecond (RFC 9562 method 1: a 12-bit counter in rand_a), so rows written
+// one after another in a transaction (a customer message, then the away reply)
+// keep their order when created_at is equal.
 func UUIDv7() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
+	uuidMu.Lock()
 	ms := uint64(time.Now().UnixMilli())
+	if ms > uuidLastMs {
+		uuidLastMs = ms
+		uuidSeq = uint16(b[6]&0x07)<<8 | uint16(b[7]) // random start, room to count up
+	} else {
+		uuidSeq++
+		if uuidSeq > 0x0fff {
+			uuidLastMs++
+			uuidSeq = 0
+		}
+		ms = uuidLastMs
+	}
+	seq := uuidSeq
+	uuidMu.Unlock()
 	var t [8]byte
 	binary.BigEndian.PutUint64(t[:], ms)
 	copy(b[0:6], t[2:8])
-	b[6] = (b[6] & 0x0f) | 0x70
+	b[6] = 0x70 | byte(seq>>8)
+	b[7] = byte(seq)
 	b[8] = (b[8] & 0x3f) | 0x80
 	return UUIDString(b)
 }
+
+var (
+	uuidMu     sync.Mutex
+	uuidLastMs uint64
+	uuidSeq    uint16
+)
 
 // SHA256 returns the hex digest, as stored for tokens.
 func SHA256(s string) string {

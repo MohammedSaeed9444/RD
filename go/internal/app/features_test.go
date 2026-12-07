@@ -596,3 +596,34 @@ func TestWebsiteProfile(t *testing.T) {
 
 	expect(t, session(t, app, map[string]any{"profile": map[string]any{"email": "not-an-email"}}), 400)
 }
+
+func TestUUIDv7StrictlyIncreasing(t *testing.T) {
+	prev := core.UUIDv7()
+	for range 20000 { // several thousand per millisecond, past the 12-bit counter
+		id := core.UUIDv7()
+		if id <= prev {
+			t.Fatal(prev, id)
+		}
+		prev = id
+	}
+}
+
+// The away reply always comes after the customer's message that caused it,
+// though both are written in one transaction with the same created_at.
+func TestAwayReplyAfterCustomerMessage(t *testing.T) {
+	s := newStore(t)
+	s.available(t, false) // nobody available: away reply at any time of day
+	for i := range 15 {
+		sess := s.customer(t, "order")
+		conv := s.chat(t, sess, "first")
+		want := [][2]string{{"customer", "first"}, {"system", ""}}
+		got := widgetMessages(t, sess, conv)
+		if len(got) != 2 || got[0] != want[0] || got[1][0] != "system" {
+			t.Fatal(i, got)
+		}
+		d := expect(t, call(t, "GET", "/v1/conversations/"+conv, opts{token: s.owner.token}), 200).Body
+		if ms := get(d, "messages").([]any); str(ms[0], "senderType") != "customer" || str(ms[1], "senderType") != "system" {
+			t.Fatal(i, ms)
+		}
+	}
+}
