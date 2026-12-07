@@ -28,8 +28,8 @@ func (a *App) dashNow(tx *core.Tx) (map[string]any, error) {
 	if err := tx.QueryRow(`select
 	    coalesce((select sum(open_all) from conversation_counts), 0)::bigint,
 	    coalesce((select sum(open_unassigned) from conversation_counts), 0)::bigint,
-	    (select count(*) from conversations where status = 'open' and last_sender = 'customer'),
-	    (select extract(epoch from now() - min(last_customer_message_at))::float8 from conversations where status = 'open' and last_sender = 'customer')`).
+	    (select count(*) from conversations where status = 'open' and awaiting_since is not null),
+	    (select extract(epoch from now() - min(last_customer_message_at))::float8 from conversations where status = 'open' and awaiting_since is not null)`).
 		Scan(&open, &unassigned, &awaiting, &longest); err != nil {
 		return nil, err
 	}
@@ -55,16 +55,18 @@ func dashAttention(tx *core.Tx, days int) (map[string]any, error) {
 		}
 		return name
 	}
-	unassigned, err := core.Rows(tx, `select c.id, c.created_at, cu.name, cu.kind::text as kind, c.last_message_body as preview
+	unassigned, err := core.Rows(tx, `select c.id, c.created_at, cu.name, cu.kind::text as kind,
+	    (select m.body from messages m where m.conversation_id = c.id and m.sender_type = 'customer' and m.deleted_at is null order by m.created_at desc limit 1) as preview
 	  from conversations c join customers cu on cu.id = c.customer_id
 	  where c.status = 'open' and c.assignee_id is null and c.created_at < now() - make_interval(mins => $1)
 	  order by c.created_at limit 10`, attentionMinutes)
 	if err != nil {
 		return nil, err
 	}
-	noReply, err := core.Rows(tx, `select c.id, c.assignee_id, cu.name, cu.kind::text as kind, c.last_message_body as preview, c.last_customer_message_at as since
+	noReply, err := core.Rows(tx, `select c.id, c.assignee_id, cu.name, cu.kind::text as kind, c.last_customer_message_at as since,
+	    (select m.body from messages m where m.conversation_id = c.id and m.sender_type = 'customer' and m.deleted_at is null order by m.created_at desc limit 1) as preview
 	  from conversations c join customers cu on cu.id = c.customer_id
-	  where c.status = 'open' and c.last_sender = 'customer' and c.last_customer_message_at < now() - make_interval(mins => $1)
+	  where c.status = 'open' and c.awaiting_since is not null and c.last_customer_message_at < now() - make_interval(mins => $1)
 	  order by c.last_customer_message_at limit 10`, attentionMinutes)
 	if err != nil {
 		return nil, err

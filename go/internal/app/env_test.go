@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,13 +77,13 @@ func run(m *testing.M, admin string) (int, error) {
 	t := true
 	cfg := &core.Config{
 		Port: 0, PublicURL: "http://localhost",
-		DBApp:    "postgres://app_user:test_pw@" + host + "/" + name,
-		DBSystem: "postgres://app_jobs:test_jobs_pw@" + host + "/" + name,
+		DBApp:     "postgres://app_user:test_pw@" + host + "/" + name,
+		DBSystem:  "postgres://app_jobs:test_jobs_pw@" + host + "/" + name,
 		DBPoolMax: 20, DBSystemPool: 4,
 		AgentJWTSecret:      []byte("test-secret"),
 		SecretEncryptionKey: bytes.Repeat([]byte{7}, 32),
 		WidgetSessionHours:  24,
-		IPSessionsPerMinute: 30, SubSessionsPerMinute: 30, AppSessionsPerMinute: 100000,
+		IPSessionsPerMinute: 1000, SubSessionsPerMinute: 30, AppSessionsPerMinute: 100000,
 		WebDir: "../../../dist/web", Quiet: true, TrustProxy: t,
 	}
 	db, err := core.OpenDB(ctx, cfg)
@@ -174,9 +175,15 @@ func num(m any, path ...string) float64 {
 	return f
 }
 
-var seq int64
+var seq atomic.Int64
 
-func uniq() string { seq++; return fmt.Sprintf("%d%d", time.Now().UnixNano()%1_000_000, seq) }
+func uniq() string { return fmt.Sprintf("%d%d", time.Now().UnixNano()%1_000_000, seq.Add(1)) }
+
+// testIP is a different client address for each call.
+func testIP() string {
+	n := seq.Add(1)
+	return fmt.Sprintf("10.%d.%d.%d", (n>>16)&255, (n>>8)&255, n&255)
+}
 
 type workspace struct {
 	token, id, userID, email string
@@ -206,7 +213,11 @@ func createWebApp(t testing.TB, token string, domains ...string) webApp {
 func identityToken(app webApp, claims map[string]any) string {
 	c := jwt.MapClaims{"jti": uniq() + "-jti", "aud": app.widgetKey, "exp": time.Now().Add(5 * time.Minute).Unix(), "iat": time.Now().Unix()}
 	for k, v := range claims {
-		c[k] = v
+		if v == nil {
+			delete(c, k)
+		} else {
+			c[k] = v
+		}
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, c)
 	tok.Header["kid"] = app.kid
@@ -220,11 +231,16 @@ var origin = map[string]string{"Origin": "https://host.test"}
 // per-IP guest limit does not leak between tests.
 func session(t testing.TB, app webApp, body map[string]any) res {
 	t.Helper()
+	return sessionFrom(t, app, body, map[string]string{"Origin": "https://host.test", "X-Forwarded-For": testIP()})
+}
+
+func sessionFrom(t testing.TB, app webApp, body map[string]any, headers map[string]string) res {
+	t.Helper()
 	b := map[string]any{"widgetKey": app.widgetKey}
 	for k, v := range body {
 		b[k] = v
 	}
-	return call(t, "POST", "/v1/widget/session", opts{body: b, headers: map[string]string{"Origin": "https://host.test", "X-Forwarded-For": "10.0." + uniq()[:3] + "." + uniq()[len(uniq())-2:]}})
+	return call(t, "POST", "/v1/widget/session", opts{body: b, headers: headers})
 }
 
 func driverSession(t testing.TB, app webApp, sub string) string {

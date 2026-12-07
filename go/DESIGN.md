@@ -56,7 +56,9 @@ version: files map one-to-one to Node modules so the two can be compared.
 ## Routes
 
 Every Node route is kept with the same method, path, status codes, body shape
-and error codes. Status of the port is in the table; ✅ = implemented and tested.
+and error codes. All routes below are implemented; every Node test suite has a Go counterpart
+in `internal/app/*_test.go` (run `go test ./...` against a local Postgres; see
+`env_test.go`).
 
 | Route | Go handler |
 |---|---|
@@ -221,3 +223,14 @@ Supabase pooler in session mode).
 - `attachments` loses its foreign key to `messages` (a partitioned table can
   only be referenced through its partition key). Nothing writes attachments yet.
 - Times are serialised like JavaScript `Date` (`2026-12-08T10:00:00.123Z`).
+- `typing` goes to the tabs that opened the conversation and to its
+  assignee, not to every inbox tab in the workspace (requirement 2). The inbox
+  opens a conversation before showing its typing indicator, so nothing visible
+  changes.
+- Analytics read hourly rollups (`analytics_hourly`) plus events not yet folded,
+  so figures are exact for counts and sums, while medians are approximate
+  (histogram buckets) and ranges are cut at whole local hours. After migrating
+  an existing database run `rd backfill-analytics` once to build the rollups
+  from history.
+- The dashboard's "awaiting reply" counts conversations with `awaiting_since`
+  set, so an automatic away reply no longer hides a waiting customer.

@@ -132,7 +132,7 @@ func (a *App) Maintain(ctx context.Context) error {
 		var n int64
 		err := a.DB.SystemTx(ctx, func(tx *core.Tx) error {
 			tag, err := tx.Exec(`delete from widget_sessions where id in (
-			    select id from widget_sessions where expires_at < now() - interval '1 day' limit 5000 for update skip locked)`)
+			    select id from widget_sessions where expires_at < now() - interval '1 day' limit 5000)`)
 			n = tag.RowsAffected()
 			return err
 		})

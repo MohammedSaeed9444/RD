@@ -509,7 +509,7 @@ func (a *App) figures(tx *core.Tx, c *anContext, w window, app *string) (*figure
 	b.Queue(`select ((created_at at time zone $3)::date)::text, created_at, assignee_id::text, first_response_at is null, resolved_at is null
 	  from conversations
 	  where created_at >= $1 and created_at < $2 and status in ('open', 'pending') and ($4::uuid is null or app_id = $4)
-	    and created_at < now() - make_interval(secs => least($5, $6))`, w.from, w.to, tz, app, min(c.firstTarget, c.resTarget), min(c.firstTarget, c.resTarget))
+	    and created_at < now() - make_interval(secs => $5::float8)`, w.from, w.to, tz, app, float64(min(c.firstTarget, c.resTarget)))
 	br := tx.SendBatch(b)
 	defer br.Close()
 
