@@ -94,7 +94,11 @@ func (a *App) onConnect(s *rt.Socket, auth map[string]any) bool {
 		if claims == nil || !core.IsUUID(claims.UserID) {
 			return false
 		}
-		ag := a.currentMembership(ctx, claims)
+		ag, err := a.currentMembership(ctx, claims)
+		if err != nil {
+			log.Printf("rt: membership check: %v", err)
+			return false
+		}
 		if ag == nil {
 			return false
 		}

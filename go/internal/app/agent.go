@@ -39,15 +39,18 @@ func (a *App) verifyAgentToken(token string) *Agent {
 }
 
 // currentMembership re-reads the role: a removal or role change applies at once.
-func (a *App) currentMembership(ctx context.Context, claims *Agent) *Agent {
+func (a *App) currentMembership(ctx context.Context, claims *Agent) (*Agent, error) {
 	var role string
 	err := a.DB.Tenant(ctx, claims.WorkspaceID, func(tx *core.Tx) error {
 		return tx.QueryRow(`select role::text from workspace_members where user_id = $1 and deleted_at is null`, claims.UserID).Scan(&role)
 	})
-	if err != nil {
-		return nil
+	if core.NoRows(err) {
+		return nil, nil // no longer a member: unauthorized
 	}
-	return &Agent{UserID: claims.UserID, WorkspaceID: claims.WorkspaceID, Role: role}
+	if err != nil {
+		return nil, err // the database failed: a server error, not a sign-out
+	}
+	return &Agent{UserID: claims.UserID, WorkspaceID: claims.WorkspaceID, Role: role}, nil
 }
 
 func (a *App) authAgent(r *http.Request) (*Agent, error) {
@@ -59,7 +62,10 @@ func (a *App) authAgent(r *http.Request) (*Agent, error) {
 	if claims == nil || !core.IsUUID(claims.UserID) {
 		return nil, core.Fail(401, "unauthorized")
 	}
-	ag := a.currentMembership(r.Context(), claims)
+	ag, err := a.currentMembership(r.Context(), claims)
+	if err != nil {
+		return nil, err
+	}
 	if ag == nil {
 		return nil, core.Fail(401, "unauthorized")
 	}

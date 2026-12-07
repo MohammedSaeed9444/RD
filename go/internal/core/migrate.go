@@ -87,6 +87,10 @@ func Migrate(ctx context.Context, url, caFile, dir, appUserPassword string, logf
 		}
 	}
 	// The password comes from configuration, never from a migration file.
+	// Roles are cluster-wide: an empty password leaves app_user's as it is.
+	if appUserPassword == "" {
+		return nil
+	}
 	if _, err := conn.Exec(ctx, "alter role app_user with password "+quoteLiteral(appUserPassword)); err != nil {
 		return err
 	}

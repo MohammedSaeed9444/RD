@@ -67,18 +67,18 @@ func run(m *testing.M, admin string) (int, error) {
 	}()
 	base := strings.TrimSuffix(admin, "/postgres")
 	sysURL := base + "/" + name
-	if err := core.Migrate(ctx, sysURL, "", "../../../migrations", "test_pw", func(string, ...any) {}); err != nil {
+	// Roles and their passwords are shared by every database on the server, so
+	// the tests change none: they sign in as the admin and take the app roles
+	// with the "role" startup parameter (privileges and row-level security are
+	// then exactly those of app_user / app_jobs).
+	if err := core.Migrate(ctx, sysURL, "", "../../../migrations", "", func(string, ...any) {}); err != nil {
 		return 0, fmt.Errorf("migrate: %w", err)
 	}
-	if _, err := ac.Exec(ctx, `alter role app_jobs password 'test_jobs_pw'`); err != nil {
-		return 0, err
-	}
-	host := strings.TrimPrefix(base, "postgres://postgres:postgres@")
 	t := true
 	cfg := &core.Config{
 		Port: 0, PublicURL: "http://localhost",
-		DBApp:     "postgres://app_user:test_pw@" + host + "/" + name,
-		DBSystem:  "postgres://app_jobs:test_jobs_pw@" + host + "/" + name,
+		DBApp:     sysURL + "?role=app_user",
+		DBSystem:  sysURL + "?role=app_jobs",
 		DBPoolMax: 20, DBSystemPool: 4,
 		AgentJWTSecret:      []byte("test-secret"),
 		SecretEncryptionKey: bytes.Repeat([]byte{7}, 32),
