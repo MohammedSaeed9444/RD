@@ -189,7 +189,13 @@ the events in memory and upserts rollup rows directly, skipping
 `analytics_events` and the fold. Upserts go in key order (as in the fold), so
 concurrent writers cannot deadlock. A test checks that the rebuilt report is
 identical to the live one. Run it once after migrating, before the server takes
-traffic.
+traffic, or let the server do it: on start, `rd serve` runs it by itself in the
+background when there are conversations but no analytics rows at all (as right
+after migrating from Node; Render's free plan has no shell). An advisory lock
+keeps it to one instance; history before the start time is replayed, later
+activity is counted live (first replies are shared through `analytics_handled`,
+so nothing counts twice). If it fails it logs and leaves the rest running; run
+`rd backfill-analytics` then.
 
 Measured on a laptop (local Postgres, `DB_POOL_MAX=20`), 30 days of 25,000
 chats a day (750,000 chats, 3 million messages, 30 agents), `tz=Asia/Baghdad`:
@@ -265,3 +271,16 @@ Supabase pooler in session mode).
   from history.
 - The dashboard's "awaiting reply" counts conversations with `awaiting_since`
   set, so an automatic away reply no longer hides a waiting customer.
+
+## Deploying (Render)
+
+`Dockerfile` (repository root) builds the web assets with Node (`npm run
+build`, only `dist/web` is kept), builds a static `rd` with Go, and ships both
+in `gcr.io/distroless/static-debian12:nonroot`: `/app/rd`, `/app/web`
+(`WEB_DIR`), `/app/migrations` (`MIGRATIONS_DIR`, for `rd migrate`). It runs
+`rd serve` on `$PORT`; Render checks `/health`. `.dockerignore` keeps `.env*`,
+`.git`, `node_modules` and local data out of the build. `render.yaml` uses
+`runtime: docker` with the same service, secrets and env vars as before, plus
+`DB_POOL_MAX=15` and `DB_SYSTEM_POOL_MAX=3` (Supabase session pooler, 60
+connections). `rd serve` does not migrate: apply migrations separately with the
+owner's login (`rd migrate` with `DATABASE_URL_MIGRATE`).

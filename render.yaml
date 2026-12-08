@@ -1,18 +1,22 @@
 # Render Blueprint: one web service serving the API, the agent inbox (/inbox)
 # and the widget script (/static/widget.js). The database is on Supabase.
+# The service is the Go server, built from the Dockerfile at the repository
+# root (web assets built by Node, then the Go binary, in a small image).
 # In Render: New > Blueprint, pick this repository, then fill in the three
 # database values it asks for (they are in your local .env).
 services:
   - type: web
     name: support-platform
-    runtime: node
+    runtime: docker
     plan: free
     region: singapore          # closest Render region to the Supabase project (Tokyo)
     branch: master
-    buildCommand: npm ci --include=dev && npm run build
-    # Migrations are applied separately with the owner's login (npm run migrate:env
-    # with DATABASE_URL_MIGRATE), so the running service never holds it.
-    startCommand: npm start
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # The image runs "rd serve". Migrations are applied separately with the
+    # owner's login ("rd migrate" with DATABASE_URL_MIGRATE), so the running
+    # service never holds it. On its first start after migrating, the server
+    # builds the analytics rollups from history by itself.
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
@@ -30,3 +34,9 @@ services:
         generateValue: true
       - key: SECRET_ENCRYPTION_KEY
         generateValue: true
+      # Supabase allows 60 connections (session pooler, port 5432): 15 for
+      # requests and 3 for background jobs.
+      - key: DB_POOL_MAX
+        value: "15"
+      - key: DB_SYSTEM_POOL_MAX
+        value: "3"

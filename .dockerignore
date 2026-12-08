@@ -1,0 +1,11 @@
+# Never send these to the image build.
+.env*
+.git
+.claude
+node_modules
+.pgdata
+.pgdata-*
+dist
+*.log
+examples/host-app/demo-config.json
+examples/host-app/live-config.json

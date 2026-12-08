@@ -26,6 +26,13 @@ func (a *App) Start() {
 			log.Printf("maintenance failed: %v", err)
 		}
 	})
+	// First start on a database migrated from Node: build the analytics once,
+	// in the background so /health and traffic are served meanwhile.
+	go func() {
+		if _, err := a.BackfillIfEmpty(context.Background()); err != nil {
+			log.Printf("analytics: first-start backfill failed (run \"rd backfill-analytics\"): %v", err)
+		}
+	}()
 	// With one instance, presence rows left open by a crash are closed now.
 	// With Redis (several instances) another instance may still hold them.
 	if a.Store.Redis == nil {

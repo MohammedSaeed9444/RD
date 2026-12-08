@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,11 +26,21 @@ func (a *App) BackfillAnalytics(ctx context.Context, logf func(string, ...any)) 
 	}); err != nil {
 		return 0, err
 	}
+	return a.backfill(ctx, logf, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))
+}
+
+// backfill replays history written before the cutoff. Anything at or after it
+// is the live path's: on a first start the server is already taking traffic,
+// and the live writes count it (first replies are shared through
+// analytics_handled, so a conversation is never counted handled twice).
+func (a *App) backfill(ctx context.Context, logf func(string, ...any), before time.Time) (int, error) {
 	// Pages of conversation ids go to a few workers. Each rebuilds its pages
 	// (first replies go to analytics_handled as on the live path), sums the
 	// events in memory and writes rollup rows directly, so the backfill never
 	// goes through analytics_events and the fold.
-	const pageSize, workers = 2000, 4
+	// Leave one system connection for the jobs (and the first-start lock).
+	const pageSize = 2000
+	workers := max(1, min(4, int(a.Cfg.DBSystemPool)-1))
 	pages := make(chan []string, workers)
 	errs := make(chan error, 2*workers+1)
 	var done atomic.Int64
@@ -61,7 +72,7 @@ func (a *App) BackfillAnalytics(ctx context.Context, logf func(string, ...any)) 
 					if err != nil {
 						return err
 					}
-					return a.backfillPage(tx, convs, groups)
+					return a.backfillPage(tx, convs, groups, before)
 				})
 				if err == nil && len(groups) > 20000 {
 					err = write()
@@ -80,7 +91,7 @@ func (a *App) BackfillAnalytics(ctx context.Context, logf func(string, ...any)) 
 	for ctx.Err() == nil {
 		var ids []string
 		listErr = a.DB.SystemTx(ctx, func(tx *core.Tx) error {
-			rows, err := tx.Query(`select id::text from conversations where id > $1 order by id limit $2`, after, pageSize)
+			rows, err := tx.Query(`select id::text from conversations where id > $1 and created_at < $3 order by id limit $2`, after, pageSize, before)
 			if err != nil {
 				return err
 			}
@@ -133,7 +144,7 @@ type bfEvent struct {
 	at       time.Time
 }
 
-func (a *App) backfillPage(tx *core.Tx, convs []*Conv, sink foldGroups) error {
+func (a *App) backfillPage(tx *core.Tx, convs []*Conv, sink foldGroups, before time.Time) error {
 	ids := make([]string, len(convs))
 	for i, c := range convs {
 		ids[i] = c.ID
@@ -141,7 +152,8 @@ func (a *App) backfillPage(tx *core.Tx, convs []*Conv, sink foldGroups) error {
 	msgs := map[string][]bfMsg{}
 	rows, err := tx.Query(`select conversation_id::text, sender_type::text, sender_user_id::text, created_at from messages
 	  where conversation_id = any($1::uuid[]) and not is_internal and deleted_at is null and sender_type in ('customer', 'agent')
-	  order by created_at, id`, ids)
+	    and created_at < $2
+	  order by created_at, id`, ids, before)
 	if err != nil {
 		return err
 	}
@@ -157,7 +169,8 @@ func (a *App) backfillPage(tx *core.Tx, convs []*Conv, sink foldGroups) error {
 	rows.Close()
 	events := map[string][]bfEvent{}
 	rows, err = tx.Query(`select conversation_id::text, kind, actor_user_id::text, from_status::text, to_status::text, data, created_at
-	  from conversation_events where conversation_id = any($1::uuid[]) and kind in ('status', 'assigned') order by created_at, id`, ids)
+	  from conversation_events where conversation_id = any($1::uuid[]) and kind in ('status', 'assigned') and created_at < $2
+	  order by created_at, id`, ids, before)
 	if err != nil {
 		return err
 	}
@@ -179,7 +192,7 @@ func (a *App) backfillPage(tx *core.Tx, convs []*Conv, sink foldGroups) error {
 		at time.Time
 	}
 	ratings := map[string]rating{}
-	rows, err = tx.Query(`select conversation_id::text, assignee_id::text, rating, created_at from csat_responses where conversation_id = any($1::uuid[])`, ids)
+	rows, err = tx.Query(`select conversation_id::text, assignee_id::text, rating, created_at from csat_responses where conversation_id = any($1::uuid[]) and created_at < $2`, ids, before)
 	if err != nil {
 		return err
 	}
@@ -277,4 +290,51 @@ func (a *App) backfillPage(tx *core.Tx, convs []*Conv, sink foldGroups) error {
 		}
 	}
 	return an.flush(tx)
+}
+
+// backfillLock is the advisory lock key that keeps the first-start backfill to
+// one instance ("rd backfill" in ASCII).
+const backfillLock = 0x7264206261636b66
+
+// BackfillIfEmpty runs the analytics backfill once, on the first start after
+// migrating a database that has conversations but no analytics yet (Render's
+// free plan has no shell to run "rd backfill-analytics"). It holds an advisory
+// lock so only one instance does it; the others, and later starts, see that
+// analytics exist (or the lock is taken) and skip. The server keeps serving
+// meanwhile: history before the start time is replayed, later activity is
+// counted by the live path.
+func (a *App) BackfillIfEmpty(ctx context.Context) (bool, error) {
+	conn, err := a.DB.System.Acquire(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Release()
+	var got bool
+	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, int64(backfillLock)).Scan(&got); err != nil {
+		return false, err
+	}
+	if !got {
+		return false, nil // another instance is on it
+	}
+	defer func() { _, _ = conn.Exec(context.Background(), `select pg_advisory_unlock($1)`, int64(backfillLock)) }()
+	// Any analytics row means the live path or an earlier backfill has run:
+	// events wait in analytics_events until a fold moves them to the rollups
+	// in the same transaction, so this check has no gap.
+	var needed bool
+	var before time.Time
+	if err := conn.QueryRow(ctx, `select exists (select 1 from conversations)
+	    and not exists (select 1 from analytics_events) and not exists (select 1 from analytics_hourly)
+	    and not exists (select 1 from analytics_handled), now()`).Scan(&needed, &before); err != nil {
+		return false, err
+	}
+	if !needed {
+		return false, nil
+	}
+	start := time.Now()
+	n, err := a.backfill(ctx, func(string, ...any) {}, before)
+	if err != nil {
+		return false, err
+	}
+	log.Printf("analytics: first-start backfill rebuilt %d conversations in %v", n, time.Since(start).Round(time.Millisecond))
+	return true, nil
 }
