@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"strings"
 
 	"rd/internal/core"
 )
@@ -17,17 +18,26 @@ import (
 // transaction assigning to that member makes this one take the next least-busy
 // member instead of waiting in line.
 
-// pickMember locks and returns the best member with room, or "".
-func pickMember(tx *core.Tx, maxOpen *int32) (string, error) {
+// Chat groups narrow who may take a chat: a member put in the chat's group, or a
+// member in no group at all. A chat with no group, or whose group nobody is in,
+// may go to anyone.
+const eligibleForGroup = `($G::uuid is null
+	  or not exists (select 1 from chat_group_members g where g.group_id = $G::uuid)
+	  or exists (select 1 from chat_group_members g where g.group_id = $G::uuid and g.user_id = m.user_id)
+	  or not exists (select 1 from chat_group_members g where g.user_id = m.user_id))`
+
+// pickMember locks and returns the best member with room for a chat in this group, or "".
+func pickMember(tx *core.Tx, maxOpen *int32, group *string) (string, error) {
 	var cap any
 	if maxOpen != nil {
 		cap = *maxOpen
 	}
 	var id string
-	err := tx.QueryRow(`select user_id::text from workspace_members
-	  where is_available and deleted_at is null and ($1::int is null or open_count < $1::int)
-	  order by open_count, last_assigned_at nulls first, user_id
-	  limit 1 for update skip locked`, cap).Scan(&id)
+	err := tx.QueryRow(`select m.user_id::text from workspace_members m
+	  where m.is_available and m.deleted_at is null and ($1::int is null or m.open_count < $1::int)
+	    and `+strings.ReplaceAll(eligibleForGroup, "$G", "$2")+`
+	  order by m.open_count, m.last_assigned_at nulls first, m.user_id
+	  limit 1 for update of m skip locked`, cap, group).Scan(&id)
 	if core.NoRows(err) {
 		return "", nil
 	}
@@ -65,11 +75,22 @@ func (a *App) assignNew(tx *core.Tx, ws, convID string) (*Conv, error) {
 	if err != nil || !s.AutoAssign {
 		return nil, err
 	}
-	member, err := pickMember(tx, s.MaxOpen)
+	var group *string
+	if err := tx.QueryRow(`select group_id::text from conversations where id = $1`, convID).Scan(&group); err != nil {
+		return nil, err
+	}
+	member, err := pickMember(tx, s.MaxOpen, group)
 	if err != nil || member == "" {
 		return nil, err
 	}
 	return a.assignTo(tx, ws, convID, member)
+}
+
+// canTakeGroup says whether a member may hold a chat in this group.
+func canTakeGroup(tx *core.Tx, member string, group *string) (bool, error) {
+	var ok bool
+	err := tx.QueryRow(`select `+strings.ReplaceAll(eligibleForGroup, "$G", "$2")+` from (select $1::uuid as user_id) m`, member, group).Scan(&ok)
+	return ok, err
 }
 
 // fillQueue runs when capacity may have appeared (someone became Available,
@@ -80,21 +101,45 @@ func (a *App) fillQueue(tx *core.Tx, ws string) error {
 	if err != nil || !s.AutoAssign {
 		return err
 	}
-	for i := 0; i < 100; i++ {
-		var convID string
-		err := tx.QueryRow(`select id::text from conversations where status = 'open' and assignee_id is null
-		  order by created_at limit 1 for update skip locked`).Scan(&convID)
-		if core.NoRows(err) {
-			return nil
+	// Oldest first. A chat whose group has nobody free is skipped, so the chats
+	// behind it in other groups still move.
+	type waiting struct {
+		id    string
+		group *string
+	}
+	rows, err := tx.Query(`select id::text, group_id::text from conversations where status = 'open' and assignee_id is null
+	  order by created_at limit 200`)
+	if err != nil {
+		return err
+	}
+	var queue []waiting
+	for rows.Next() {
+		var w waiting
+		if err := rows.Scan(&w.id, &w.group); err != nil {
+			rows.Close()
+			return err
 		}
+		queue = append(queue, w)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	full := map[string]bool{} // groups with nobody free, "" for no group
+	for _, w := range queue {
+		key := deref(w.group)
+		if full[key] {
+			continue
+		}
+		member, err := pickMember(tx, s.MaxOpen, w.group)
 		if err != nil {
 			return err
 		}
-		member, err := pickMember(tx, s.MaxOpen)
-		if err != nil || member == "" {
-			return err
+		if member == "" {
+			full[key] = true
+			continue
 		}
-		if _, err := a.assignTo(tx, ws, convID, member); err != nil {
+		if _, err := a.assignTo(tx, ws, w.id, member); err != nil {
 			return err
 		}
 	}

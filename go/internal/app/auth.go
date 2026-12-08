@@ -21,6 +21,12 @@ func addDefaultContactReasons(tx *core.Tx, ws string) error {
 			return err
 		}
 	}
+	// A new workspace also starts with the two chat groups.
+	for _, name := range []string{"Captain", "Customer"} {
+		if _, err := tx.Exec(`insert into chat_groups (id, workspace_id, name) values ($1, $2, $3)`, core.UUIDv7(), ws, name); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

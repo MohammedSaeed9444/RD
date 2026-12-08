@@ -69,8 +69,10 @@ func (a *App) createApp(w http.ResponseWriter, r *http.Request, ag *Agent) (any,
 	var out map[string]any
 	err = a.DB.Tenant(r.Context(), ag.WorkspaceID, func(tx *core.Tx) error {
 		appID := core.UUIDv7()
-		if _, err := tx.Exec(`insert into apps (id, workspace_id, name, platform, widget_key, allowed_domains, require_identity)
-		  values ($1, $2, $3, $4, $5, $6, $7)`, appID, ag.WorkspaceID, *name, *platform, core.RandomToken("wk_", 16), domains, requireIdentity); err != nil {
+		// New chats from a driver app start in the Captain group, others in Customer, when those groups exist.
+		if _, err := tx.Exec(`insert into apps (id, workspace_id, name, platform, widget_key, allowed_domains, require_identity, default_group_id)
+		  values ($1, $2, $3, $4, $5, $6, $7, (select id from chat_groups where lower(name) = case when $3 ~* '(captain|driver|كابتن|سائق)' then 'captain' else 'customer' end))`,
+			appID, ag.WorkspaceID, *name, *platform, core.RandomToken("wk_", 16), domains, requireIdentity); err != nil {
 			return err
 		}
 		if err := audit(tx, AuditEntry{WorkspaceID: ag.WorkspaceID, ActorUserID: ag.UserID, Action: "app.created", TargetType: "app", TargetID: appID, IP: ip}); err != nil {

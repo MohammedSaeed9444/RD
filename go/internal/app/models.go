@@ -13,7 +13,7 @@ const convCols = `id::text, workspace_id::text, app_id::text, customer_id::text,
   last_message_at, customer_last_read, agent_last_read, first_response_at, pending_since, closed_at,
   previous_conversation_id::text, resolved_at, created_at, contact_reason_id::text,
   last_message_body, last_sender::text, last_customer_message_at, last_agent_message_at, awaiting_since,
-  first_response_by::text, resolved_by::text, reopened_at`
+  first_response_by::text, resolved_by::text, reopened_at, group_id::text`
 
 // Conv is a conversations row.
 type Conv struct {
@@ -27,6 +27,7 @@ type Conv struct {
 	LastCustomerAt, LastAgentAt, AwaitingSince                                              *time.Time
 	FirstResponseBy, ResolvedBy                                                             *string
 	ReopenedAt                                                                              *time.Time // the customer wrote after it was resolved
+	GroupID                                                                                 *string
 }
 
 // cycleStart is when the current wait for a first response began: the start,
@@ -44,7 +45,7 @@ func convDest(c *Conv, extra ...any) []any {
 		&c.LastMessageAt, &c.CustomerLastRead, &c.AgentLastRead, &c.FirstResponseAt, &c.PendingSince, &c.ClosedAt,
 		&c.PreviousID, &c.ResolvedAt, &c.CreatedAt, &c.ContactReasonID,
 		&c.LastBody, &c.LastSender, &c.LastCustomerAt, &c.LastAgentAt, &c.AwaitingSince,
-		&c.FirstResponseBy, &c.ResolvedBy, &c.ReopenedAt}, extra...)
+		&c.FirstResponseBy, &c.ResolvedBy, &c.ReopenedAt, &c.GroupID}, extra...)
 }
 
 func scanConv(row pgx.Row) (*Conv, error) {
@@ -87,7 +88,7 @@ func (c *Conv) JSON() map[string]any {
 		"assigneeId": core.S(c.AssigneeID), "contactReasonId": core.S(c.ContactReasonID), "subject": core.S(c.Subject),
 		"lastMessageAt": core.T(c.LastMessageAt), "previousConversationId": core.S(c.PreviousID),
 		"customerLastRead": core.T(c.CustomerLastRead), "agentLastRead": core.T(c.AgentLastRead),
-		"createdAt": core.JSTime(c.CreatedAt),
+		"createdAt": core.JSTime(c.CreatedAt), "groupId": core.S(c.GroupID),
 	}
 }
 

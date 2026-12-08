@@ -211,7 +211,7 @@ func (a *App) listForCustomer(ctx context.Context, w *WidgetCtx) (any, error) {
 				&c.LastMessageAt, &c.CustomerLastRead, &c.AgentLastRead, &c.FirstResponseAt, &c.PendingSince, &c.ClosedAt,
 				&c.PreviousID, &c.ResolvedAt, &c.CreatedAt, &c.ContactReasonID,
 				&c.LastBody, &c.LastSender, &c.LastCustomerAt, &c.LastAgentAt, &c.AwaitingSince,
-				&c.FirstResponseBy, &c.ResolvedBy, &c.ReopenedAt, &rated); err != nil {
+				&c.FirstResponseBy, &c.ResolvedBy, &c.ReopenedAt, &c.GroupID, &rated); err != nil {
 				return err
 			}
 			m := c.JSON()
@@ -365,8 +365,10 @@ func (a *App) startByCustomer(ctx context.Context, w *WidgetCtx, body, clientMes
 		if previousID != "" {
 			prev = previousID
 		}
-		conv, err := scanConv(tx.QueryRow(`insert into conversations (id, workspace_id, app_id, customer_id, previous_conversation_id)
-		  values ($1, $2, $3, $4, $5) returning `+convCols, core.UUIDv7(), w.WorkspaceID, w.AppID, w.CustomerID, prev))
+		// A new chat starts in its app's group; one following a closed chat keeps that chat's group.
+		conv, err := scanConv(tx.QueryRow(`insert into conversations (id, workspace_id, app_id, customer_id, previous_conversation_id, group_id)
+		  values ($1, $2, $3, $4, $5, coalesce((select group_id from conversations where id = $5::uuid), (select default_group_id from apps where id = $3)))
+		  returning `+convCols, core.UUIDv7(), w.WorkspaceID, w.AppID, w.CustomerID, prev))
 		if err != nil {
 			return err
 		}

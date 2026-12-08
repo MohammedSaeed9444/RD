@@ -21,6 +21,7 @@ func (a *App) Handler() http.Handler {
 	a.routesApps(mux)
 	a.routesCustomers(mux)
 	a.routesWorkspace(mux)
+	a.routesGroups(mux)
 	a.routesAnalytics(mux)
 	a.routesPlatform(mux)
 	mux.HandleFunc("GET /v1/audit-logs", a.agent(200, a.auditLogs))
