@@ -10,8 +10,8 @@ func TestChatGroupsRouteChats(t *testing.T) {
 	for _, g := range expect(t, call(t, "GET", "/v1/groups", opts{token: tm.leader.token}), 200).Body.([]any) {
 		ids[str(g, "name")] = str(g, "id")
 	}
-	if ids["Captain"] == "" || ids["Customer"] == "" {
-		t.Fatal("a new workspace should start with Captain and Customer:", ids)
+	if len(ids) != 5 || ids["Captain"] == "" || ids["Customer"] == "" || ids["Quality Group"] == "" || ids["Emergency Group"] == "" || ids["Payment Group"] == "" {
+		t.Fatal("a new workspace should start with Captain, Customer, Quality, Emergency and Payment groups:", ids)
 	}
 	// The test app is a web app, so its new chats start in Customer; send them to Captain instead.
 	expect(t, call(t, "PATCH", "/v1/groups/"+ids["Captain"], opts{token: tm.leader.token,
