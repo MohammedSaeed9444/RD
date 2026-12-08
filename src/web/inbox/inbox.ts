@@ -356,6 +356,14 @@ function replyDot(state: string | null | undefined) {
   return h('span', { class: `reply-dot ${state}`, title: REPLY_DOTS[state], role: 'img', 'aria-label': REPLY_DOTS[state] });
 }
 
+const isDriverApp = (appName: string | null | undefined) => /captain|driver|كابتن|سائق/i.test(appName ?? '');
+
+/** Teal "Driver" for chats from a driver app, gray "Customer" for everything else. The app's name shows on hover. */
+function userTypeTag(appName: string | null | undefined) {
+  const driver = isDriverApp(appName);
+  return h('span', { class: `user-tag ${driver ? 'driver' : 'customer'}`, title: appName ?? undefined }, driver ? 'Driver' : 'Customer');
+}
+
 async function conversationsView() {
   // The open conversation loads at the same time as the list, not after it.
   const openId = selectedConv;
@@ -375,28 +383,30 @@ async function conversationsView() {
     onchange: (e: Event) => { inboxView = (e.target as HTMLSelectElement).value as InboxView; render(); },
   }, ...VIEWS.map(([id, label]) => h('option', { value: id, selected: id === inboxView }, countFor[id] !== undefined ? `${label} (${countFor[id]})` : label)));
 
-  const items = list.map((cv) => h('button', {
-    class: `item conv-item${cv.id === selectedConv ? ' selected' : ''}`, 'aria-current': cv.id === selectedConv ? 'true' : undefined,
-    onclick: () => { selectedConv = cv.id; editingContact = false; render(); },
-  },
-  avatar(customerName(cv.customer)),
-  h('div', { class: 'item-body' },
-    h('div', { class: 'row between' },
-      h('div', { class: 'name-line' },
-        replyDot(cv.replyState),
-        h('strong', { class: 'name', dir: 'auto' }, customerName(cv.customer))),
-      h('span', { class: 'time' }, ago(cv.lastAt ?? cv.lastMessageAt))),
-    h('div', { class: 'preview', dir: 'auto' }, cv.lastMessage ?? ''),
-    h('div', { class: 'row between' },
-      h('div', { class: 'row tags' },
-        h('span', { class: 'app-tag' }, cv.appName),
-        cv.customer.kind === 'guest' && !cv.customer.name ? h('span', { class: 'tag' }, 'Visitor') : null,
-        inboxView === 'everything' || inboxView === 'pending' || inboxView === 'resolved' || inboxView === 'closed' ? badge(cv.status) : null,
-        ...cv.labels.map((l: any) => labelChip(l)),
-        cv.rating ? stars(cv.rating) : null),
-      h('div', { class: 'row' },
-        cv.lastSender === 'agent' ? h('span', { class: 'replied', title: 'Last reply was from your team', 'aria-label': 'Replied' }, '↩') : null,
-        cv.assigneeId ? h('span', { title: `Assigned to ${memberName(cv.assigneeId)}` }, avatar(memberName(cv.assigneeId), 'sm')) : null)))));
+  const items = list.map((cv) => {
+    const needsReply = cv.replyState === 'unanswered' || cv.replyState === 'awaiting_reply';
+    return h('button', {
+      class: `item conv-item${cv.id === selectedConv ? ' selected' : ''}${needsReply ? ' needs-reply' : ''}`,
+      'aria-current': cv.id === selectedConv ? 'true' : undefined,
+      onclick: () => { selectedConv = cv.id; editingContact = false; render(); },
+    },
+    h('div', { class: 'item-body' },
+      h('div', { class: 'row between' },
+        h('div', { class: 'name-line' },
+          replyDot(cv.replyState),
+          h('strong', { class: 'name' }, customerName(cv.customer)),
+          userTypeTag(cv.appName)),
+        h('span', { class: 'time' }, ago(cv.lastAt ?? cv.lastMessageAt))),
+      h('div', { class: 'preview' }, cv.lastMessage ?? ''),
+      h('div', { class: 'row between' },
+        h('div', { class: 'row tags' },
+          h('span', { class: 'assignee' }, cv.assigneeId ? memberName(cv.assigneeId) : 'Unassigned'),
+          cv.customer.kind === 'guest' && !cv.customer.name ? h('span', { class: 'tag' }, 'Visitor') : null,
+          inboxView === 'everything' || inboxView === 'pending' || inboxView === 'resolved' || inboxView === 'closed' ? badge(cv.status) : null,
+          ...cv.labels.map((l: any) => labelChip(l)),
+          cv.rating ? stars(cv.rating) : null),
+        cv.lastSender === 'agent' ? h('span', { class: 'replied', title: 'Last reply was from your team', 'aria-label': 'Replied' }, '↩') : null)));
+  });
 
   const detail = selectedConv ? await conversationDetail(selectedConv, selectedConv === openId ? detailData! : undefined)
     : h('div', { class: 'empty detail-empty' }, 'Select a conversation');
@@ -857,7 +867,7 @@ const TICKET_STATUSES: Array<[string, string]> = [['open', 'Open'], ['in_progres
 function ticketPrefill(c: any): TicketPrefill {
   const cu = c.customer;
   const attrs: Record<string, unknown> = cu.attributes ?? {};
-  const isDriver = /captain|driver|كابتن|سائق/i.test(c.app?.name ?? '');
+  const isDriver = isDriverApp(c.app?.name);
   const ref = cu.kind === 'identified' ? String(cu.external_id ?? '') : '';
   return {
     userType: isDriver ? 'driver' : 'customer',
