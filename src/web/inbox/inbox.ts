@@ -1756,7 +1756,7 @@ function reasonsCard() {
 
 /**
  * Groups: which agents work each group, and which apps' new chats start in it.
- * An agent in no group takes chats of every group.
+ * Once a group has agents, only they get its chats.
  */
 function groupsCard(appList: Array<{ id: string; name: string }>) {
   const isAdmin = auth!.role !== 'agent';
@@ -1811,7 +1811,7 @@ function groupsCard(appList: Array<{ id: string; name: string }>) {
   h('input', { name: 'name', placeholder: 'Group, e.g. Payments', required: true, maxLength: 60, 'aria-label': 'Group name', dir: 'auto' }),
   h('button', { type: 'submit' }, 'Add group')) : null;
   return h('div', { class: 'card stack' },
-    h('p', { class: 'meta' }, 'Each chat belongs to a group, and goes to the agents ticked in that group. An agent in no group takes chats of every group, and a group with no agents is open to everyone. Agents can move a chat to another group from the chat header.'),
+    h('p', { class: 'meta' }, 'Each chat belongs to a group, and goes only to the agents ticked in that group; a group with no agents is open to everyone. When an agent moves a chat to a group they are not in, it leaves their inbox and goes to that group's agents. Agents move a chat from the chat header.'),
     ...cards, form);
 }
 

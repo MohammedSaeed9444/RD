@@ -94,3 +94,33 @@ func TestDriverChatsStartInQuality(t *testing.T) {
 	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: tm.leader.token, body: map[string]any{"groupId": ids["Emergency Group"]}}), 200)
 	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: tm.leader.token, body: map[string]any{"groupId": ids["Captain"]}}), 200)
 }
+
+// An agent in no group who moves a chat to a group with its own agents hands it to them.
+func TestMoveToStaffedGroupLeavesTheInbox(t *testing.T) {
+	tm := newTeam(t, 2)
+	frontline, lostItems := tm.staff[0], tm.staff[1]
+	r := expect(t, call(t, "POST", "/v1/groups", opts{token: tm.leader.token, body: map[string]any{"name": "Lost and found"}}), 201)
+	lost := str(r.Body, "id")
+	expect(t, call(t, "PATCH", "/v1/groups/"+lost, opts{token: tm.leader.token, body: map[string]any{"memberIds": []string{lostItems.id}}}), 200)
+	tm.available(t, frontline, true)
+	id := tm.chat(t)
+	if got := tm.assignee(t, id); got != frontline.id {
+		t.Fatal("the chat should start with the front-line agent:", got)
+	}
+	// The lost-items agent is away: the chat leaves the front-line agent and waits for them.
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: frontline.token, body: map[string]any{"groupId": lost}}), 200)
+	if got := tm.assignee(t, id); got != nil {
+		t.Fatal("the chat stayed with an agent outside the group:", got)
+	}
+	tm.available(t, lostItems, true)
+	if got := tm.assignee(t, id); got != lostItems.id {
+		t.Fatal("the lost-items agent did not get the chat:", got)
+	}
+	// A chat moved to Lost and found never goes to the front-line agent, even when only they are free.
+	tm.available(t, lostItems, false)
+	id2 := tm.chat(t)
+	expect(t, call(t, "POST", "/v1/conversations/"+id2+"/group", opts{token: tm.leader.token, body: map[string]any{"groupId": lost}}), 200)
+	if got := tm.assignee(t, id2); got != nil {
+		t.Fatal("a Lost and found chat went to someone outside the group:", got)
+	}
+}

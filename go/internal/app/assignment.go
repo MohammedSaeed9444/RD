@@ -18,13 +18,11 @@ import (
 // transaction assigning to that member makes this one take the next least-busy
 // member instead of waiting in line.
 
-// Chat groups narrow who may take a chat: a member put in the chat's group, or a
-// member in no group at all. A chat with no group, or whose group nobody is in,
-// may go to anyone.
+// Chat groups narrow who may take a chat: once a group has agents, only they get
+// its chats. A chat with no group, or whose group nobody is in, may go to anyone.
 const eligibleForGroup = `($G::uuid is null
 	  or not exists (select 1 from chat_group_members g where g.group_id = $G::uuid)
-	  or exists (select 1 from chat_group_members g where g.group_id = $G::uuid and g.user_id = m.user_id)
-	  or not exists (select 1 from chat_group_members g where g.user_id = m.user_id))`
+	  or exists (select 1 from chat_group_members g where g.group_id = $G::uuid and g.user_id = m.user_id))`
 
 // pickMember locks and returns the best member with room for a chat in this group, or "".
 func pickMember(tx *core.Tx, maxOpen *int32, group *string) (string, error) {
