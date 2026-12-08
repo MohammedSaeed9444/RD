@@ -26,7 +26,15 @@ func (a *App) BackfillAnalytics(ctx context.Context, logf func(string, ...any)) 
 	}); err != nil {
 		return 0, err
 	}
-	return a.backfill(ctx, logf, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))
+	n, err := a.backfill(ctx, logf, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err == nil {
+		err = a.DB.SystemTx(ctx, func(tx *core.Tx) error {
+			_, err := tx.Exec(`insert into analytics_state (backfilled_at) values (now())
+			  on conflict (id) do update set backfilled_at = excluded.backfilled_at`)
+			return err
+		})
+	}
+	return n, err
 }
 
 // backfill replays history written before the cutoff. Anything at or after it
@@ -317,22 +325,40 @@ func (a *App) BackfillIfEmpty(ctx context.Context) (bool, error) {
 		return false, nil // another instance is on it
 	}
 	defer func() { _, _ = conn.Exec(context.Background(), `select pg_advisory_unlock($1)`, int64(backfillLock)) }()
-	// Any analytics row means the live path or an earlier backfill has run:
-	// events wait in analytics_events until a fold moves them to the rollups
-	// in the same transaction, so this check has no gap.
-	var needed bool
-	var before time.Time
-	if err := conn.QueryRow(ctx, `select exists (select 1 from conversations)
-	    and not exists (select 1 from analytics_events) and not exists (select 1 from analytics_hourly)
-	    and not exists (select 1 from analytics_handled), now()`).Scan(&needed, &before); err != nil {
+	// analytics_state says a backfill finished. Rows in the rollups without it
+	// are a backfill that was stopped half way: start again from nothing.
+	var done, hasConvs bool
+	if err := conn.QueryRow(ctx, `select exists (select 1 from analytics_state),
+	    exists (select 1 from conversations)`).Scan(&done, &hasConvs); err != nil {
 		return false, err
 	}
-	if !needed {
+	if done {
 		return false, nil
+	}
+	if !hasConvs {
+		// A new database: the live path counts everything from the start.
+		_, err := conn.Exec(ctx, `insert into analytics_state (backfilled_at) values (now()) on conflict do nothing`)
+		return false, err
+	}
+	// Clear any partial rows and take the cutoff in one transaction: history
+	// before it is replayed, later activity is the live path's.
+	var before time.Time
+	if err := a.DB.SystemTx(ctx, func(tx *core.Tx) error {
+		for _, t := range []string{"analytics_events", "analytics_hourly", "analytics_handled"} {
+			if _, err := tx.Exec(`delete from ` + t); err != nil {
+				return err
+			}
+		}
+		return tx.QueryRow(`select now()`).Scan(&before)
+	}); err != nil {
+		return false, err
 	}
 	start := time.Now()
 	n, err := a.backfill(ctx, func(string, ...any) {}, before)
 	if err != nil {
+		return false, err
+	}
+	if _, err := conn.Exec(ctx, `insert into analytics_state (backfilled_at) values (now()) on conflict do nothing`); err != nil {
 		return false, err
 	}
 	log.Printf("analytics: first-start backfill rebuilt %d conversations in %v", n, time.Since(start).Round(time.Millisecond))

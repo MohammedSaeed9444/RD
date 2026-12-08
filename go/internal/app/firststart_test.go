@@ -51,10 +51,26 @@ func TestFirstStartBackfill(t *testing.T) {
 		t.Fatal("ran with analytics present", ran, err)
 	}
 
+	// A first start stopped half way (a restart during deploy): some first-reply
+	// rows written, no rollups, never marked finished. The next start rebuilds.
+	sysExec(t, `delete from analytics_events`)
+	sysExec(t, `delete from analytics_hourly`)
+	sysExec(t, `delete from analytics_state`)
+	if sysInt(t, `select count(*) from analytics_handled`) == 0 {
+		t.Fatal("want leftover analytics_handled rows for this case")
+	}
+	if ran, err := env.app.BackfillIfEmpty(ctx); err != nil || !ran {
+		t.Fatal("did not rebuild after a half-finished backfill", ran, err)
+	}
+	if got := report(); got != live {
+		t.Fatalf("report after a half-finished backfill differs:\nlive:    %s\nrebuilt: %s", live, got)
+	}
+
 	// As after migrating from Node: conversations, no analytics.
 	sysExec(t, `delete from analytics_events`)
 	sysExec(t, `delete from analytics_hourly`)
 	sysExec(t, `delete from analytics_handled`)
+	sysExec(t, `delete from analytics_state`)
 	if got := report(); got == live {
 		t.Fatal("wiping the analytics changed nothing")
 	}

@@ -32,7 +32,7 @@ func IsUUID(s string) bool { return uuidRe.MatchString(s) }
 
 // PoolConfig parses a URL and, with DATABASE_CA_FILE set, requires TLS checked against that CA.
 func PoolConfig(url string, caFile string, max int32) (*pgxpool.Config, error) {
-	pc, err := pgxpool.ParseConfig(url)
+	pc, err := pgxpool.ParseConfig(NodeSSLMode(url))
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +53,15 @@ func PoolConfig(url string, caFile string, max int32) (*pgxpool.Config, error) {
 	}
 	pc.MaxConnIdleTime = 5 * time.Minute
 	return pc, nil
+}
+
+var noVerifyRe = regexp.MustCompile(`([?&]sslmode=)no-verify(&|$)`)
+
+// NodeSSLMode accepts the Node driver's sslmode=no-verify (the setting the live
+// Render service already has): pgx calls the same thing "require", meaning TLS
+// without checking the certificate.
+func NodeSSLMode(url string) string {
+	return noVerifyRe.ReplaceAllString(url, "${1}require${2}")
 }
 
 // OpenDB connects both pools.
