@@ -324,6 +324,20 @@ func (a *App) messagesForCustomer(ctx context.Context, w *WidgetCtx, convID stri
 	return out, err
 }
 
+// latestOpenConversation is the customer's newest conversation in this app that is not closed, or "".
+func (a *App) latestOpenConversation(ctx context.Context, w *WidgetCtx) (string, error) {
+	var id string
+	err := a.DB.Tenant(ctx, w.WorkspaceID, func(tx *core.Tx) error {
+		err := tx.QueryRow(`select id::text from conversations where customer_id = $1 and app_id = $2 and status <> 'closed'
+		  order by created_at desc limit 1`, w.CustomerID, w.AppID).Scan(&id)
+		if core.NoRows(err) {
+			return nil
+		}
+		return err
+	})
+	return id, err
+}
+
 // startByCustomer starts a conversation. A retry with the same clientMessageId returns the first one.
 func (a *App) startByCustomer(ctx context.Context, w *WidgetCtx, body, clientMessageID, previousID string) (map[string]any, error) {
 	var out map[string]any

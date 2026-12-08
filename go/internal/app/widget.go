@@ -58,6 +58,14 @@ func (a *App) routesWidget(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
+		// One chat per customer and app: a customer who still has a chat that is not
+		// closed writes into it (reopening it if resolved), even when the widget asks
+		// for a new one, for example because it had not loaded that chat yet.
+		if id, err := a.latestOpenConversation(r.Context(), wc); err != nil {
+			return nil, err
+		} else if id != "" {
+			return a.replyByCustomer(r.Context(), wc, id, body, cid)
+		}
 		return a.startByCustomer(r.Context(), wc, body, cid, "")
 	}))
 	mux.HandleFunc("GET /v1/widget/conversations/{id}/messages", a.widget(200, func(w http.ResponseWriter, r *http.Request, wc *WidgetCtx) (any, error) {

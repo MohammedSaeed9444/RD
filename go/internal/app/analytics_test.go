@@ -361,3 +361,32 @@ func TestReopenedConversationNeedsFirstResponse(t *testing.T) {
 	}
 	report("backfilled")
 }
+
+// A customer whose chat is resolved but not closed, and whose widget asks for a new
+// chat anyway (it had not loaded the old one yet), writes into the same chat.
+func TestStartReusesTheCustomersOpenChat(t *testing.T) {
+	owner := signup(t, "OneChat")
+	expect(t, call(t, "PATCH", "/v1/workspace", opts{token: owner.token, body: map[string]any{"autoAssign": false}}), 200)
+	app := createWebApp(t, owner.token)
+	reason := firstReason(t, owner.token)
+	sess := driverSession(t, app, "one-chat-"+uniq())
+	id := str(start(t, sess, "first question", "oc-1-"+uniq()).Body, "conversation", "id")
+	if again := str(start(t, sess, "still open", "oc-2-"+uniq()).Body, "conversation", "id"); again != id {
+		t.Fatal("an open chat got a second conversation:", again)
+	}
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/assign", opts{token: owner.token, body: map[string]any{"userId": owner.userID}}), 200)
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/messages", opts{token: owner.token, body: map[string]any{"body": "Done"}}), 201)
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/status", opts{token: owner.token, body: map[string]any{"to": "resolved", "reasonId": reason}}), 200)
+	res := start(t, sess, "one more thing", "oc-3-"+uniq())
+	if got := str(res.Body, "conversation", "id"); got != id {
+		t.Fatal("a resolved chat got a second conversation:", got)
+	}
+	if got := str(res.Body, "conversation", "status"); got != "open" {
+		t.Fatal("the resolved chat was not reopened:", got)
+	}
+	// Once closed, the next message starts a new chat.
+	sysExec(t, `update conversations set status = 'closed', closed_at = now() where id = $1`, id)
+	if got := str(start(t, sess, "new topic", "oc-4-"+uniq()).Body, "conversation", "id"); got == id {
+		t.Fatal("a closed chat was reused")
+	}
+}

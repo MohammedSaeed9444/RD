@@ -33,6 +33,8 @@ const scriptOrigin = (() => {
 let opts: InitOptions;
 let api = '';
 let session: { token: string; expiresAt: string; sub: string | null } | null = null;
+// False until the customer's existing chat has loaded, so a quick first message joins it instead of starting another.
+let loaded = false;
 let socket: Socket | null = null;
 let config: WidgetConfig | null = null;
 let conversation: Conversation | null = null;
@@ -73,6 +75,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 /** Starts (or restarts) a session: asks the host for an identity token, then our API. */
 async function start() {
+  if (!conversation) loaded = false; // a session refresh keeps the chat it already has
   const identityToken = opts.getIdentityToken ? await opts.getIdentityToken().catch(() => null) : null;
   const guestToken = localStorage.getItem(guestKey()) ?? undefined;
   const res = await call<{ sessionToken: string; expiresAt: string; guestToken?: string; customer: { kind: string } }>(
@@ -94,6 +97,7 @@ async function start() {
   config = await call<WidgetConfig>('GET', '/v1/widget/config').catch(() => null);
   connect();
   await loadLatestConversation();
+  loaded = true;
   scheduleRefresh();
 }
 
@@ -428,7 +432,7 @@ function buildUi() {
 
   const submit = () => {
     const text = input.value.trim();
-    if (!text || !session) return;
+    if (!text || !session || !loaded) return;
     input.value = '';
     void send(text);
   };
