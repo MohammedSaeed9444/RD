@@ -718,8 +718,9 @@ ${drafts.get(id)}` : ''}`);
 
   return h('section', { class: 'conversation', 'aria-label': 'Conversation' },
     h('div', { class: 'conv-main' },
-      // Header: the agent on the left, the resolve button on the right, nothing else.
+      // Header: the group (Driver or Customer) and the agent on the left, the resolve button on the right.
       h('div', { class: 'conv-head' },
+        h('div', { class: 'head-field' }, h('span', { class: 'head-label' }, 'Group'), userTypeTag(c.app?.name)),
         h('label', { class: 'head-field grow' }, h('span', { class: 'head-label' }, 'Agent'), assign),
         primary),
       thread, h('div', { class: 'composer-wrap' }, composer)),
