@@ -87,7 +87,8 @@ func (a *App) insertMessage(tx *core.Tx, an *anBatch, conv *Conv, m NewMessage) 
 	return msg, false, nil
 }
 
-// recordReply: first response (timed from the start), or a later reply (timed
+// recordReply: first response (timed from the start, or from the customer's
+// message that reopened a resolved conversation), or a later reply (timed
 // from the earliest customer message it answers), and who handled it.
 func (a *App) recordReply(tx *core.Tx, an *anBatch, before *Conv, msg *Msg) error {
 	s, err := a.settings(tx, before.WorkspaceID)
@@ -96,9 +97,10 @@ func (a *App) recordReply(tx *core.Tx, an *anBatch, before *Conv, msg *Msg) erro
 	}
 	by := *msg.SenderUserID
 	if before.FirstResponseAt == nil {
-		secs := s.Hours.Seconds(before.CreatedAt, msg.CreatedAt)
-		an.add(before.WorkspaceID, before.AppID, &by, before.ID, before.CreatedAt, evFirstResponse, 1, i64(secs))
-		an.add(before.WorkspaceID, before.AppID, &by, before.ID, before.CreatedAt, evFirstSLA, 1, i64(boolInt(secs <= s.FirstResponseSLA)))
+		start := before.cycleStart()
+		secs := s.Hours.Seconds(start, msg.CreatedAt)
+		an.add(before.WorkspaceID, before.AppID, &by, before.ID, start, evFirstResponse, 1, i64(secs))
+		an.add(before.WorkspaceID, before.AppID, &by, before.ID, start, evFirstSLA, 1, i64(boolInt(secs <= s.FirstResponseSLA)))
 	} else if before.AwaitingSince != nil {
 		secs := s.Hours.Seconds(*before.AwaitingSince, msg.CreatedAt)
 		an.add(before.WorkspaceID, before.AppID, &by, before.ID, msg.CreatedAt, evNextResponse, 1, i64(secs))
@@ -209,7 +211,7 @@ func (a *App) listForCustomer(ctx context.Context, w *WidgetCtx) (any, error) {
 				&c.LastMessageAt, &c.CustomerLastRead, &c.AgentLastRead, &c.FirstResponseAt, &c.PendingSince, &c.ClosedAt,
 				&c.PreviousID, &c.ResolvedAt, &c.CreatedAt, &c.ContactReasonID,
 				&c.LastBody, &c.LastSender, &c.LastCustomerAt, &c.LastAgentAt, &c.AwaitingSince,
-				&c.FirstResponseBy, &c.ResolvedBy, &rated); err != nil {
+				&c.FirstResponseBy, &c.ResolvedBy, &c.ReopenedAt, &rated); err != nil {
 				return err
 			}
 			m := c.JSON()
@@ -415,6 +417,15 @@ func (a *App) replyByCustomer(ctx context.Context, w *WidgetCtx, convID, body, c
 			current, err = a.transition(tx, an, conv, "open", "customer", "", nil)
 			if err != nil {
 				return err
+			}
+			// Writing after a resolution starts a new cycle: the next reply is a
+			// first response again, timed from this message.
+			if original.Status == "resolved" {
+				current, err = scanConv(tx.QueryRow(`update conversations set reopened_at = $2, first_response_at = null, first_response_by = null
+				  where id = $1 returning `+convCols, current.ID, msg.CreatedAt))
+				if err != nil {
+					return err
+				}
 			}
 			// A reopened conversation keeps its assignee; one with none joins the queue.
 			if current.AssigneeID == nil {

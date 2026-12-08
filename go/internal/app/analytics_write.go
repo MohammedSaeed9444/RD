@@ -11,7 +11,7 @@ import (
 // foldAnalytics adds them into analytics_hourly.
 const (
 	evNew           = 1 // a conversation started (team)
-	evFirstResponse = 2 // first reply: seconds; counted in the hour the conversation started
+	evFirstResponse = 2 // first reply: seconds; counted in the hour the conversation started (or was reopened by the customer)
 	evNextResponse  = 3 // a later reply: seconds since the customer started waiting
 	evResolved      = 4 // a resolution that stands: seconds since start; -1 when reopened
 	evResolve       = 5 // every resolve action

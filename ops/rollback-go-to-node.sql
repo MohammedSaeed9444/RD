@@ -1,4 +1,4 @@
--- ROLLBACK: turn a database migrated for the Go server (017, 018, 019) back
+-- ROLLBACK: turn a database migrated for the Go server (017-020) back
 -- into the layout the Node server reads (016). Keeps every chat, message and
 -- event, including those written by Go after the switch. Drops only what Go
 -- added: running counts, analytics rollups, message keys, extra indexes and grants.
@@ -7,6 +7,9 @@
 -- Tested on the staging copy: afterwards the layout matches live at 016 exactly.
 
 begin;
+
+-- 020
+alter table conversations drop column reopened_at;
 
 -- 019
 drop table analytics_state;
@@ -74,6 +77,6 @@ revoke select, delete on widget_sessions from app_jobs;
 revoke select on apps, customers, users, csat_responses, member_availability_events from app_jobs;
 
 delete from schema_migrations where name in
-  ('017_go_scaling.sql', '018_monthly_partitions.sql', '019_analytics_backfill_state.sql');
+  ('017_go_scaling.sql', '018_monthly_partitions.sql', '019_analytics_backfill_state.sql', '020_reopen_first_response.sql');
 
 commit;

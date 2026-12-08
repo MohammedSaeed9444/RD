@@ -145,8 +145,9 @@ type bfMsg struct {
 }
 
 type bfEvent struct {
-	kind     string
-	actor    *string
+	kind      string
+	actorType string
+	actor     *string
 	from, to *string
 	data     map[string]any
 	at       time.Time
@@ -176,7 +177,7 @@ func (a *App) backfillPage(tx *core.Tx, convs []*Conv, sink foldGroups, before t
 	}
 	rows.Close()
 	events := map[string][]bfEvent{}
-	rows, err = tx.Query(`select conversation_id::text, kind, actor_user_id::text, from_status::text, to_status::text, data, created_at
+	rows, err = tx.Query(`select conversation_id::text, kind, actor_type, actor_user_id::text, from_status::text, to_status::text, data, created_at
 	  from conversation_events where conversation_id = any($1::uuid[]) and kind in ('status', 'assigned') and created_at < $2
 	  order by created_at, id`, ids, before)
 	if err != nil {
@@ -186,7 +187,7 @@ func (a *App) backfillPage(tx *core.Tx, convs []*Conv, sink foldGroups, before t
 		var id string
 		var e bfEvent
 		var data []byte
-		if err := rows.Scan(&id, &e.kind, &e.actor, &e.from, &e.to, &data, &e.at); err != nil {
+		if err := rows.Scan(&id, &e.kind, &e.actorType, &e.actor, &e.from, &e.to, &data, &e.at); err != nil {
 			rows.Close()
 			return err
 		}
@@ -231,10 +232,23 @@ func (a *App) backfillPage(tx *core.Tx, convs []*Conv, sink foldGroups, before t
 		an.add(ws, app, nil, id, c.CreatedAt, evNew, 1, nil)
 
 		// Replies: the first timed from the start, each later one from the
-		// earliest customer message it answers.
+		// earliest customer message it answers. A customer reopening a resolved
+		// conversation starts a new cycle: the next reply is a first response
+		// again, timed from the reopening message.
+		var reopens []time.Time
+		for _, e := range events[id] {
+			if e.kind == "status" && e.actorType == "customer" && e.from != nil && *e.from == "resolved" && e.to != nil && *e.to == "open" {
+				reopens = append(reopens, e.at)
+			}
+		}
 		var waiting *time.Time
 		first := true
+		start := c.CreatedAt
 		for _, m := range msgs[id] {
+			for len(reopens) > 0 && !reopens[0].After(m.at) {
+				start, first, waiting = reopens[0], true, nil
+				reopens = reopens[1:]
+			}
 			if m.sender == "customer" {
 				if waiting == nil {
 					t := m.at
@@ -247,9 +261,9 @@ func (a *App) backfillPage(tx *core.Tx, convs []*Conv, sink foldGroups, before t
 			}
 			by := *m.by
 			if first {
-				secs := s.Hours.Seconds(c.CreatedAt, m.at)
-				an.add(ws, app, &by, id, c.CreatedAt, evFirstResponse, 1, i64(secs))
-				an.add(ws, app, &by, id, c.CreatedAt, evFirstSLA, 1, i64(boolInt(secs <= s.FirstResponseSLA)))
+				secs := s.Hours.Seconds(start, m.at)
+				an.add(ws, app, &by, id, start, evFirstResponse, 1, i64(secs))
+				an.add(ws, app, &by, id, start, evFirstSLA, 1, i64(boolInt(secs <= s.FirstResponseSLA)))
 				first = false
 			} else if waiting != nil {
 				an.add(ws, app, &by, id, m.at, evNextResponse, 1, i64(s.Hours.Seconds(*waiting, m.at)))

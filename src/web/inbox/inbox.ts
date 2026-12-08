@@ -747,16 +747,20 @@ function contactPanel(c: any, id: string) {
   /** A titled group: the title sits above a white card, as in the rest of the side panel. */
   const group = (title: string, ...children: Child[]) =>
     h('section', { class: 'side-group' }, h('h3', {}, title), h('div', { class: 'side-card' }, ...children));
-  const kv = (label: string, value: Child, cls = '') =>
-    h('div', { class: 'kv' }, h('span', { class: 'kv-label' }, label), h('span', { class: `kv-value ${cls}`, dir: 'auto' }, value));
+  const kv = (label: string, value: Child, cls = '', copy: Child = null) =>
+    h('div', { class: 'kv' }, h('span', { class: 'kv-label' }, label), h('span', { class: `kv-value ${cls}`, dir: 'auto' }, value), copy);
+  // The ID the app signed the user in with (for ATaxi, the driver's ID).
+  const userId = cu.kind === 'identified' && cu.external_id ? String(cu.external_id) : null;
 
   return h('aside', { class: 'side', 'aria-label': 'Contact and conversation details' },
     head,
     h('section', { class: 'side-group' }, h('div', { class: 'side-card' },
-      kv('Email', cu.email ?? 'Not available', cu.email ? '' : 'muted'),
-      kv('Phone', phone ?? 'Not available', phone ? '' : 'muted'))),
+      kv('User ID', userId ?? 'Not available', userId ? '' : 'muted', userId ? copyButton(userId, 'user ID') : null),
+      kv('Phone', phone ?? 'Not available', phone ? '' : 'muted', phone ? copyButton(phone, 'phone number') : null))),
     props.length ? group('Contact properties',
       ...props.map(([k, v]) => kv(PROPERTY_LABELS[k] ?? humanize(k), String(v), statusTone(String(v))))) : null,
+    group('New ticket', newTicketForm(id, ticketPrefill(c))),
+    c.tickets.length ? group('Previous tickets', ...c.tickets.map((t: any) => ticketRow(t))) : null,
     group('Labels',
       c.labels.length ? h('div', { class: 'row wrap' }, ...c.labels.map((l: any) => labelChip(l, () => toggleLabel(id, l.id, false)))) : null,
       labels.filter((l) => !c.labels.some((x: any) => x.id === l.id)).length ? h('select', {
@@ -766,13 +770,28 @@ function contactPanel(c: any, id: string) {
       !labels.length ? h('div', { class: 'meta' }, 'Admins can create labels in Settings.') : null),
     c.contactReason ? group('Contact reason', h('div', { dir: 'auto' }, c.contactReason.name)) : null,
     c.csat ? group('Rating', stars(c.csat.rating), c.csat.comment ? h('p', { dir: 'auto' }, c.csat.comment) : null) : null,
-    group('New ticket', newTicketForm(id, ticketPrefill(c))),
-    c.tickets.length ? group('Previous tickets', ...c.tickets.map((t: any) => ticketRow(t))) : null,
     c.previousConversations.length ? group('Previous conversations',
       ...c.previousConversations.map((p: any) => h('button', {
         class: 'prev', onclick: () => { selectedConv = p.id; inboxView = 'everything'; render(); },
       }, h('div', { class: 'row between' }, badge(p.status), h('span', { class: 'meta' }, ago(p.createdAt))),
       h('div', { class: 'preview', dir: 'auto' }, p.firstMessage ?? '')))) : null);
+}
+
+/** A small button that copies a value, then shows a tick for a moment. */
+function copyButton(value: string, what: string) {
+  const btn = h('button', {
+    type: 'button', class: 'icon copy-btn', title: `Copy ${what}`, 'aria-label': `Copy ${what}`,
+    onclick: async () => {
+      try { await navigator.clipboard.writeText(value); } catch {
+        const t = h('textarea', { style: 'position:fixed;opacity:0' }, value) as HTMLTextAreaElement;
+        document.body.append(t); t.select(); document.execCommand('copy'); t.remove();
+      }
+      btn.textContent = '✓';
+      btn.title = 'Copied';
+      setTimeout(() => { btn.textContent = '⧉'; btn.title = `Copy ${what}`; }, 1500);
+    },
+  }, '⧉');
+  return btn;
 }
 
 /** Colours status-like property values an app sends, such as a captain's registration status. */

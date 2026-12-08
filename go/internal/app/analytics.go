@@ -569,14 +569,14 @@ func (a *App) figures(tx *core.Tx, c *anContext, w window, app *string) (*figure
 		// conversation. Seconds round to the nearest second, so "took > target"
 		// is "elapsed >= target + 0.5 s".
 		b.Queue(`select ((created_at at time zone $3)::date)::text, assignee_id::text,
-		    count(*) filter (where first_response_at is null and $2::timestamptz - created_at >= make_interval(secs => $5::float8 + 0.5)),
+		    count(*) filter (where first_response_at is null and $2::timestamptz - coalesce(reopened_at, created_at) >= make_interval(secs => $5::float8 + 0.5)),
 		    count(*) filter (where resolved_at is null and $2::timestamptz - created_at >= make_interval(secs => $6::float8 + 0.5))
 		  from conversations
 		  where created_at >= $1 and created_at < $2 and status in ('open', 'pending') and ($4::uuid is null or app_id = $4)
 		    and created_at < now() - make_interval(secs => $7::float8)
 		  group by 1, 2`, w.from, w.to, tz, app, float64(c.firstTarget), float64(c.resTarget), float64(min(c.firstTarget, c.resTarget)))
 	} else {
-		b.Queue(`select ((created_at at time zone $3)::date)::text, created_at, assignee_id::text, first_response_at is null, resolved_at is null
+		b.Queue(`select ((created_at at time zone $3)::date)::text, created_at, coalesce(reopened_at, created_at), assignee_id::text, first_response_at is null, resolved_at is null
 		  from conversations
 		  where created_at >= $1 and created_at < $2 and status in ('open', 'pending') and ($4::uuid is null or app_id = $4)
 		    and created_at < now() - make_interval(secs => $5::float8)`, w.from, w.to, tz, app, float64(min(c.firstTarget, c.resTarget)))
@@ -695,14 +695,15 @@ func (a *App) figures(tx *core.Tx, c *anContext, w window, app *string) (*figure
 			breach(day, assignee, first, res)
 			continue
 		}
-		var created time.Time
+		var created, cycle time.Time
 		var noReply, unresolved bool
-		if err := rows.Scan(&day, &created, &assignee, &noReply, &unresolved); err != nil {
+		if err := rows.Scan(&day, &created, &cycle, &assignee, &noReply, &unresolved); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		waited := c.hours.Seconds(cycle, w.to) // since the start, or since the customer reopened it
 		took := c.hours.Seconds(created, w.to)
-		breach(day, assignee, int64(boolInt(noReply && took > c.firstTarget)), int64(boolInt(unresolved && took > c.resTarget)))
+		breach(day, assignee, int64(boolInt(noReply && waited > c.firstTarget)), int64(boolInt(unresolved && took > c.resTarget)))
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -1155,13 +1156,14 @@ func (c *anContext) agentConversations(tx *core.Tx, user string, app *string) (i
 	rows, err := tx.Query(`with ids as (
 	    select conversation_id as id from analytics_handled where agent_id = $1 and hour >= date_trunc('hour', $2::timestamptz) and hour < $3
 	    union select id from conversations where resolved_by = $1 and resolved_at >= $2 and resolved_at < $3
-	    union select id from conversations where first_response_by = $1 and created_at >= $2 and created_at < $3
+	    union select id from conversations where first_response_by = $1 and coalesce(reopened_at, created_at) >= $2 and coalesce(reopened_at, created_at) < $3
 	    union select conversation_id from csat_responses where assignee_id = $1 and created_at >= $2 and created_at < $3
 	    union select conversation_id from conversation_events where kind = 'assigned' and created_at >= $2 and created_at < $3
 	      and (data->>'assigneeId' = $1::text or data->>'previousAssigneeId' = $1::text)
 	  )
 	  select count(*) over (), c.id::text, c.status::text, c.created_at, coalesce(c.last_message_at, c.created_at), c.assignee_id::text,
 	    c.first_response_at, c.first_response_by::text, c.resolved_at, c.resolved_by::text, a.name, cu.name, cu.kind::text, s.rating,
+	    coalesce(c.reopened_at, c.created_at),
 	    (select count(*) from messages m where m.conversation_id = c.id and m.sender_user_id = $1 and m.sender_type = 'agent'
 	       and not m.is_internal and m.deleted_at is null and m.created_at >= $2 and m.created_at < $3),
 	    (select count(*) from conversation_events e where e.conversation_id = c.id and e.kind = 'assigned' and e.created_at >= $2 and e.created_at < $3
@@ -1182,22 +1184,23 @@ func (c *anContext) agentConversations(tx *core.Tx, user string, app *string) (i
 	out := []map[string]any{}
 	for rows.Next() {
 		var id, status, appName, kind string
-		var created, last time.Time
+		var created, last, cycle time.Time
 		var assignee, frBy, resBy, cuName *string
 		var frAt, resAt *time.Time
 		var rating *int16
 		var replies, transfers int64
 		var reopened bool
 		if err := rows.Scan(&total, &id, &status, &created, &last, &assignee, &frAt, &frBy, &resAt, &resBy, &appName, &cuName, &kind, &rating,
-			&replies, &transfers, &reopened); err != nil {
+			&cycle, &replies, &transfers, &reopened); err != nil {
 			return 0, nil, err
 		}
 		var frSecs, resSecs any
 		var slas []bool // met?
 		if frAt != nil {
-			s := c.hours.Seconds(created, *frAt)
+			// Timed from the start, or from the customer's message that reopened it.
+			s := c.hours.Seconds(cycle, *frAt)
 			frSecs = s
-			if !created.Before(w.from) {
+			if !cycle.Before(w.from) {
 				slas = append(slas, s <= c.firstTarget)
 			}
 		}

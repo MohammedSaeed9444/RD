@@ -309,3 +309,55 @@ func TestAnalyticsRefusesBadPeriods(t *testing.T) {
 		t.Fatal(get(r.Body, "daily"))
 	}
 }
+
+// A customer writing after the conversation was resolved starts a new cycle:
+// the list shows it as not answered, and the next reply is a first response
+// (timed from that message), not a later reply. The backfill agrees.
+func TestReopenedConversationNeedsFirstResponse(t *testing.T) {
+	owner := signup(t, "ReopenFirst")
+	expect(t, call(t, "PATCH", "/v1/workspace", opts{token: owner.token, body: map[string]any{"autoAssign": false}}), 200)
+	app := createWebApp(t, owner.token)
+	reason := firstReason(t, owner.token)
+	sess := driverSession(t, app, "reopen-first-"+uniq())
+	id := str(start(t, sess, "my card was charged", "rf-1-"+uniq()).Body, "conversation", "id")
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/assign", opts{token: owner.token, body: map[string]any{"userId": owner.userID}}), 200)
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/messages", opts{token: owner.token, body: map[string]any{"body": "Refunded"}}), 201)
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/status", opts{token: owner.token, body: map[string]any{"to": "resolved", "reasonId": reason}}), 200)
+	// The first cycle took two hours to answer; the reopened one must not inherit that.
+	sysExec(t, `update conversations set created_at = now() - interval '2 hours' where id = $1`, id)
+
+	replyState := func() any {
+		for _, c := range expect(t, call(t, "GET", "/v1/conversations?status=open", opts{token: owner.token}), 200).Body.([]any) {
+			if str(c, "id") == id {
+				return get(c, "replyState")
+			}
+		}
+		t.Fatal("conversation not in the open list")
+		return nil
+	}
+	expect(t, call(t, "POST", "/v1/widget/conversations/"+id+"/messages", opts{token: sess, body: map[string]any{"body": "it happened again", "clientMessageId": "rf-2-" + uniq()}}), 201)
+	if got := replyState(); got != "unanswered" {
+		t.Fatal("reopened conversation shows", got, "want unanswered")
+	}
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/messages", opts{token: owner.token, body: map[string]any{"body": "Checking"}}), 201)
+	if got := replyState(); got != nil {
+		t.Fatal("after the reply:", got)
+	}
+
+	report := func(label string) map[string]any {
+		tt := get(expect(t, call(t, "GET", "/v1/analytics/overview?"+aq(""), opts{token: owner.token}), 200).Body, "totals")
+		if num(tt, "firstResponses") != 2 || num(tt, "nextResponses") != 0 {
+			t.Fatalf("%s: firstResponses %v nextResponses %v, want 2 and 0", label, get(tt, "firstResponses"), get(tt, "nextResponses"))
+		}
+		// Timed from the reopening message: seconds, not the conversation's two hours.
+		if s := num(tt, "firstResponseSeconds"); s > 60 {
+			t.Fatalf("%s: first response median %v s", label, s)
+		}
+		return tt.(map[string]any)
+	}
+	report("live")
+	if _, err := env.app.BackfillAnalytics(context.Background(), func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	report("backfilled")
+}

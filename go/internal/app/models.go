@@ -13,7 +13,7 @@ const convCols = `id::text, workspace_id::text, app_id::text, customer_id::text,
   last_message_at, customer_last_read, agent_last_read, first_response_at, pending_since, closed_at,
   previous_conversation_id::text, resolved_at, created_at, contact_reason_id::text,
   last_message_body, last_sender::text, last_customer_message_at, last_agent_message_at, awaiting_since,
-  first_response_by::text, resolved_by::text`
+  first_response_by::text, resolved_by::text, reopened_at`
 
 // Conv is a conversations row.
 type Conv struct {
@@ -26,6 +26,16 @@ type Conv struct {
 	ContactReasonID, LastBody, LastSender                                                   *string
 	LastCustomerAt, LastAgentAt, AwaitingSince                                              *time.Time
 	FirstResponseBy, ResolvedBy                                                             *string
+	ReopenedAt                                                                              *time.Time // the customer wrote after it was resolved
+}
+
+// cycleStart is when the current wait for a first response began: the start,
+// or the customer's message that reopened a resolved conversation.
+func (c *Conv) cycleStart() time.Time {
+	if c.ReopenedAt != nil {
+		return *c.ReopenedAt
+	}
+	return c.CreatedAt
 }
 
 // convDest lists the scan targets for convCols, then any extra columns.
@@ -34,7 +44,7 @@ func convDest(c *Conv, extra ...any) []any {
 		&c.LastMessageAt, &c.CustomerLastRead, &c.AgentLastRead, &c.FirstResponseAt, &c.PendingSince, &c.ClosedAt,
 		&c.PreviousID, &c.ResolvedAt, &c.CreatedAt, &c.ContactReasonID,
 		&c.LastBody, &c.LastSender, &c.LastCustomerAt, &c.LastAgentAt, &c.AwaitingSince,
-		&c.FirstResponseBy, &c.ResolvedBy}, extra...)
+		&c.FirstResponseBy, &c.ResolvedBy, &c.ReopenedAt}, extra...)
 }
 
 func scanConv(row pgx.Row) (*Conv, error) {
@@ -59,11 +69,12 @@ func scanConvs(rows pgx.Rows) ([]*Conv, error) {
 }
 
 // replyState: who is owed a reply. The customer has written since the team last answered.
+// "unanswered": no reply yet in this cycle (a reopened conversation starts a new one).
 func (c *Conv) replyState() any {
 	if c.LastCustomerAt == nil || (c.LastAgentAt != nil && c.LastCustomerAt.Before(*c.LastAgentAt)) {
 		return nil
 	}
-	if c.LastAgentAt == nil {
+	if c.LastAgentAt == nil || c.LastAgentAt.Before(c.cycleStart()) {
 		return "unanswered"
 	}
 	return "awaiting_reply"
