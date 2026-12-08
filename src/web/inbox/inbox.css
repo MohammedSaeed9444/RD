@@ -125,7 +125,11 @@ input.switch:focus { box-shadow: 0 0 0 3px rgba(22, 163, 74, .25); }
 .item[aria-current="true"] { background: var(--brand-soft); }
 .item .preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Each conversation is its own rounded card, with a gap between cards. */
-.conv-item { display: flex; gap: 10px; align-items: flex-start; width: calc(100% - 20px); box-sizing: border-box; margin: 8px 10px 0; border: 1px solid var(--line); border-radius: 12px; }
+.conv-item { display: flex; gap: 10px; align-items: flex-start; width: calc(100% - 20px); box-sizing: border-box; margin: 8px 10px 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 18px; }
+.conv-item .item-body { gap: 2px; }
+.conv-item:hover { background: var(--hover); }
+/* The list behind the cards is a shade apart from the cards themselves. */
+section.list { background: var(--track); }
 .conv-item:last-child { margin-bottom: 10px; }
 .conv-item { position: relative; }
 .top-right { gap: 6px; flex: none; }

@@ -403,7 +403,6 @@ async function conversationsView() {
     const extras = [
       cv.customer.kind === 'guest' && !cv.customer.name ? h('span', { class: 'tag' }, 'Visitor') : null,
       ...cv.labels.map((l: any) => labelChip(l)),
-      cv.rating ? stars(cv.rating) : null,
     ].filter(Boolean);
     return h('button', {
       class: `item conv-item${cv.id === selectedConv ? ' selected' : ''}${needsReply ? ' needs-reply' : ''}`,
