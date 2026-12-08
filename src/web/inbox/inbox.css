@@ -136,6 +136,8 @@ input.switch:focus { box-shadow: 0 0 0 3px rgba(22, 163, 74, .25); }
 /* Chats waiting on the team stand out: bold name and darker preview. */
 .needs-reply .item-body .name { font-weight: 700; }
 .needs-reply .item-body .preview { color: var(--ink-2); font-weight: 500; }
+.type-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.type-line .preview { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .assignee { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .user-tag { flex: none; font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 5px; white-space: nowrap; }
 .user-tag.driver { background: #e1f5ee; color: #085041; }

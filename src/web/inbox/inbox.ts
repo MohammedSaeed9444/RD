@@ -225,6 +225,20 @@ function ago(iso?: string | null) {
   for (const [u, d] of steps) if (Math.abs(s) >= d) { unit = u; div = d; }
   return rtf.format(Math.round(s / div), unit);
 }
+/** Short age for the inbox list: 3s, 5m, 2h, 4d, then the date. */
+function shortAgo(iso?: string | null) {
+  if (!iso) return '';
+  const s = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  if (s < 7 * 86400) return `${Math.floor(s / 86400)}d`;
+  return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+// List times tick on their own, so "3s" does not sit still until the next refresh.
+setInterval(() => {
+  document.querySelectorAll<HTMLElement>('[data-at]').forEach((el) => { el.textContent = shortAgo(el.dataset.at); });
+}, 1000);
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 const customerName = (c: { name?: string | null; kind?: string }) => c.name ?? (c.kind === 'guest' ? 'Visitor' : 'Customer');
 
@@ -394,10 +408,14 @@ async function conversationsView() {
       h('div', { class: 'row between' },
         h('div', { class: 'name-line' },
           replyDot(cv.replyState),
-          h('strong', { class: 'name' }, customerName(cv.customer)),
-          userTypeTag(cv.appName)),
-        h('span', { class: 'time' }, ago(cv.lastAt ?? cv.lastMessageAt))),
-      h('div', { class: 'preview' }, cv.lastMessage ?? ''),
+          h('strong', { class: 'name' }, customerName(cv.customer))),
+        h('span', {
+          class: 'time', 'data-at': cv.lastAt ?? cv.lastMessageAt ?? undefined,
+          title: cv.lastAt ?? cv.lastMessageAt ? new Date(cv.lastAt ?? cv.lastMessageAt).toLocaleString() : undefined,
+        }, shortAgo(cv.lastAt ?? cv.lastMessageAt))),
+      h('div', { class: 'type-line' },
+        userTypeTag(cv.appName),
+        h('span', { class: 'preview' }, cv.lastMessage ?? '')),
       h('div', { class: 'row between' },
         h('div', { class: 'row tags' },
           h('span', { class: 'assignee' }, cv.assigneeId ? memberName(cv.assigneeId) : 'Unassigned'),
