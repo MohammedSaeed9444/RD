@@ -127,6 +127,13 @@ input.switch:focus { box-shadow: 0 0 0 3px rgba(22, 163, 74, .25); }
 /* Each conversation is its own rounded card, with a gap between cards. */
 .conv-item { display: flex; gap: 10px; align-items: flex-start; width: calc(100% - 20px); box-sizing: border-box; margin: 8px 10px 0; border: 1px solid var(--line); border-radius: 12px; }
 .conv-item:last-child { margin-bottom: 10px; }
+.conv-item { position: relative; }
+.top-right { gap: 6px; flex: none; }
+/* On hover the agent's name takes the place of the time. */
+.hover-agent { position: absolute; right: 8px; top: 8px; display: none; font-size: 12px; font-weight: 500; padding: 2px 8px; border-radius: 6px;
+  background: var(--surface); border: 1px solid var(--line); color: var(--ink-2); max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-item:hover .hover-agent { display: block; }
+.conv-item:hover .top-right { visibility: hidden; }
 .conv-item.selected { border-color: var(--brand); background: var(--brand-soft); }
 .item-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .name-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -140,7 +147,6 @@ input.switch:focus { box-shadow: 0 0 0 3px rgba(22, 163, 74, .25); }
 .needs-reply .item-body .preview { color: var(--ink-2); font-weight: 500; }
 .type-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .type-line .preview { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.assignee { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .user-tag { flex: none; font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 5px; white-space: nowrap; }
 .user-tag.driver { background: #e1f5ee; color: #085041; }
 .user-tag.customer { background: #f1efe8; color: #444441; }

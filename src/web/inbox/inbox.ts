@@ -399,31 +399,35 @@ async function conversationsView() {
 
   const items = list.map((cv) => {
     const needsReply = cv.replyState === 'unanswered' || cv.replyState === 'awaiting_reply';
+    const agent = cv.assigneeId ? memberName(cv.assigneeId) : 'Unassigned';
+    const extras = [
+      cv.customer.kind === 'guest' && !cv.customer.name ? h('span', { class: 'tag' }, 'Visitor') : null,
+      ...cv.labels.map((l: any) => labelChip(l)),
+      cv.rating ? stars(cv.rating) : null,
+    ].filter(Boolean);
     return h('button', {
       class: `item conv-item${cv.id === selectedConv ? ' selected' : ''}${needsReply ? ' needs-reply' : ''}`,
       'aria-current': cv.id === selectedConv ? 'true' : undefined,
+      'aria-description': cv.assigneeId ? `Assigned to ${agent}` : agent,
       onclick: () => { selectedConv = cv.id; editingContact = false; render(); },
     },
+    // The agent's name shows only while the pointer is over the card.
+    h('span', { class: 'hover-agent', 'aria-hidden': 'true' }, agent),
     h('div', { class: 'item-body' },
       h('div', { class: 'row between' },
         h('div', { class: 'name-line' },
           replyDot(cv.replyState),
           h('strong', { class: 'name' }, customerName(cv.customer))),
-        h('span', {
+        h('span', { class: 'row top-right' },
+          cv.lastSender === 'agent' ? h('span', { class: 'replied', title: 'Last reply was from your team', 'aria-label': 'Replied' }, '↩') : null,
+          h('span', {
           class: 'time', 'data-at': cv.lastAt ?? cv.lastMessageAt ?? undefined,
           title: cv.lastAt ?? cv.lastMessageAt ? new Date(cv.lastAt ?? cv.lastMessageAt).toLocaleString() : undefined,
-        }, shortAgo(cv.lastAt ?? cv.lastMessageAt))),
+        }, shortAgo(cv.lastAt ?? cv.lastMessageAt)))),
       h('div', { class: 'type-line' },
         userTypeTag(cv.appName),
         h('span', { class: 'preview' }, cv.lastMessage ?? '')),
-      h('div', { class: 'row between' },
-        h('div', { class: 'row tags' },
-          h('span', { class: 'assignee' }, cv.assigneeId ? memberName(cv.assigneeId) : 'Unassigned'),
-          cv.customer.kind === 'guest' && !cv.customer.name ? h('span', { class: 'tag' }, 'Visitor') : null,
-          inboxView === 'everything' || inboxView === 'pending' || inboxView === 'resolved' || inboxView === 'closed' ? badge(cv.status) : null,
-          ...cv.labels.map((l: any) => labelChip(l)),
-          cv.rating ? stars(cv.rating) : null),
-        cv.lastSender === 'agent' ? h('span', { class: 'replied', title: 'Last reply was from your team', 'aria-label': 'Replied' }, '↩') : null)));
+      extras.length ? h('div', { class: 'row tags' }, ...extras) : null));
   });
 
   const detail = selectedConv ? await conversationDetail(selectedConv, selectedConv === openId ? detailData! : undefined)
