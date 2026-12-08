@@ -572,25 +572,33 @@ async function conversationDetail(id: string, data?: Promise<any>) {
       const at = Date.parse(m.createdAt);
       const cont = !!prev && prev.who === who && at - prev.at < 5 * 60_000;
       prev = { who, at };
-      const ticks = mine && !m.isInternal
-        ? h('div', { class: 'bubble-meta' },
-          h('span', { class: `ticks${seen ? ' seen' : ''}`, title: seen ? 'Seen' : 'Sent', 'aria-label': seen ? 'Seen' : 'Sent' }, seen ? '✓✓' : '✓'),
-          m === lastAgent && seen ? h('span', { class: 'seen-word' }, 'Seen') : null)
-        : null;
+      // Under each message: its time, and for replies the sent/seen ticks.
+      const meta = h('div', { class: 'bubble-meta' },
+        h('time', { datetime: m.createdAt, title: when(m.createdAt) }, clock(m.createdAt)),
+        mine && !m.isInternal ? h('span', { class: `ticks${seen ? ' seen' : ''}`, title: seen ? 'Seen' : 'Sent', 'aria-label': seen ? 'Seen' : 'Sent' }, seen ? '✓✓' : '✓') : null,
+        mine && !m.isInternal && m === lastAgent && seen ? h('span', { class: 'seen-word' }, 'Seen') : null);
       el = [h('div', { class: `bubble-row ${mine ? 'out' : 'in'}${cont ? ' cont' : ''}` },
         mine ? null : (cont ? h('span', { class: 'avatar-gap' }) : avatar(name, 'md')),
         h('div', { class: 'bubble-col' },
           cont ? null : h('div', { class: 'bubble-name' },
             h('strong', { dir: 'auto' }, name),
-            m.isInternal ? h('span', { class: 'note-tag' }, 'Private note') : null,
-            h('time', { datetime: m.createdAt, title: when(m.createdAt) }, clock(m.createdAt))),
-          h('div', { class: `msg ${mine ? (m.isInternal ? 'internal' : 'agent') : 'customer'}`, dir: 'auto', title: cont ? clock(m.createdAt) : '' }, m.body),
-          ticks),
+            m.isInternal ? h('span', { class: 'note-tag' }, 'Private note') : null),
+          h('div', { class: `msg ${mine ? (m.isInternal ? 'internal' : 'agent') : 'customer'}`, dir: 'auto' }, m.body),
+          meta),
         mine ? (cont ? h('span', { class: 'avatar-gap' }) : avatar(name, 'md')) : null)];
     }
     entries.push({ at: m.createdAt, el });
   }
   for (const e of c.events) {
+    // A resolution is a box with who resolved it and why, and the time under it.
+    if (e.toStatus === 'resolved' && e.fromStatus && e.actorType !== 'timer') {
+      entries.push({ at: e.createdAt, el: [h('div', { class: 'resolve-card' },
+        h('div', { class: 'resolve-box' },
+          h('div', { class: 'resolve-title' }, `✓ Resolved by ${e.actorType === 'agent' ? memberName(e.actorUserId) : custName}`),
+          e.data?.reason ? h('div', { class: 'resolve-reason', dir: 'auto' }, `Reason: ${e.data.reason}`) : null),
+        h('time', { class: 'resolve-time', datetime: e.createdAt, title: when(e.createdAt) }, clock(e.createdAt)))] });
+      continue;
+    }
     const text = activityText(e, custName);
     if (text) entries.push({ at: e.createdAt, el: [h('div', { class: 'activity' }, text)] });
   }
@@ -600,9 +608,9 @@ async function conversationDetail(id: string, data?: Promise<any>) {
   const pendingBubble = (p: { body: string; isInternal: boolean }) => h('div', { class: 'bubble-row out pending' },
     h('div', { class: 'bubble-col' },
       h('div', { class: 'bubble-name' }, h('strong', { dir: 'auto' }, myName),
-        p.isInternal ? h('span', { class: 'note-tag' }, 'Private note') : null, h('time', {}, 'Sending…')),
+        p.isInternal ? h('span', { class: 'note-tag' }, 'Private note') : null),
       h('div', { class: `msg ${p.isInternal ? 'internal' : 'agent'}`, dir: 'auto' }, p.body),
-      h('div', { class: 'bubble-meta' }, h('span', { class: 'ticks', title: 'Sending', 'aria-label': 'Sending' }, '◷'))),
+      h('div', { class: 'bubble-meta' }, h('time', {}, 'Sending…'), h('span', { class: 'ticks', title: 'Sending', 'aria-label': 'Sending' }, '◷'))),
     avatar(myName, 'md'));
   // Still sending (and not yet in the saved thread): keep showing it across redraws.
   const saved = new Set(c.messages.map((m: any) => m.clientMessageId).filter(Boolean));
