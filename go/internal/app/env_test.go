@@ -58,11 +58,24 @@ func run(m *testing.M, admin string) (int, error) {
 		return 0, fmt.Errorf("local database not reachable (start it with: node scripts/dev-db.mjs): %w", err)
 	}
 	defer ac.Close(ctx)
-	name := fmt.Sprintf("rd_gotest_%d", time.Now().UnixNano())
-	if _, err := ac.Exec(ctx, `create database `+name+` encoding 'UTF8' template template0`); err != nil {
-		return 0, err
+	// RD_TEST_DB reuses a database kept by an earlier run (RD_KEEP_DB=1), e.g.
+	// to time reports again on seeded benchmark data. Only rd_gotest_* names.
+	name, reuse := os.Getenv("RD_TEST_DB"), true
+	if name == "" {
+		name, reuse = fmt.Sprintf("rd_gotest_%d", time.Now().UnixNano()), false
+	} else if !strings.HasPrefix(name, "rd_gotest_") {
+		return 0, fmt.Errorf("RD_TEST_DB must name an rd_gotest_ database")
+	}
+	if !reuse {
+		if _, err := ac.Exec(ctx, `create database `+name+` encoding 'UTF8' template template0`); err != nil {
+			return 0, err
+		}
 	}
 	defer func() {
+		if reuse || os.Getenv("RD_KEEP_DB") != "" {
+			fmt.Println("kept test database", name)
+			return
+		}
 		_, _ = ac.Exec(context.Background(), `drop database if exists `+name+` with (force)`)
 	}()
 	base := strings.TrimSuffix(admin, "/postgres")

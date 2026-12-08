@@ -158,6 +158,8 @@ create index conversations_waiting_idx on conversations (workspace_id, status, (
   where status = 'open';
 create index conversations_customer_idx on conversations (customer_id, created_at desc);
 create index conversations_resolved_at_idx on conversations (workspace_id, resolved_at) where resolved_at is not null;
+-- Reports' SLA breaches look only at conversations still waiting.
+create index conversations_unfinished_idx on conversations (workspace_id, created_at) where status in ('open', 'pending');
 
 -- Time ranges and clean-up.
 create index tickets_ws_created_idx on tickets (workspace_id, created_at);
@@ -210,6 +212,8 @@ create table analytics_hourly (
   ratings                 int not null default 0,
   rating_sum              int not null default 0,
   satisfied               int not null default 0,
+  -- Conversations first replied in this hour: by this agent, or (team row) by anyone.
+  handled                 int not null default 0,
   primary key (workspace_id, hour, app_id, agent_id)
 );
 
@@ -221,16 +225,18 @@ language sql immutable parallel safe as $$
 $$;
 create aggregate int_array_sum(int[]) (sfunc = int_array_add, stype = int[], initcond = '{}');
 
--- Who replied in which conversation, per hour: "handled" counts distinct conversations.
+-- The first hour each agent (and, as agent 00000000-..., anyone) replied in
+-- each conversation. Inserting a new row is what counts the conversation as
+-- handled in analytics_hourly, so reports never scan this table.
 create table analytics_handled (
   workspace_id    uuid not null references workspaces(id),
   hour            timestamptz not null,
   agent_id        uuid not null,
   conversation_id uuid not null,
   app_id          uuid not null,
-  primary key (workspace_id, agent_id, conversation_id, hour)
+  primary key (workspace_id, agent_id, conversation_id)
 );
-create index analytics_handled_hour_idx on analytics_handled (workspace_id, hour);
+create index analytics_handled_agent_hour_idx on analytics_handled (workspace_id, agent_id, hour);
 
 do $$
 declare t text;

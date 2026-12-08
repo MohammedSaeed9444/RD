@@ -21,6 +21,8 @@ const (
 	evRating        = 9  // seconds holds the rating
 	evFirstSLA      = 10 // measured; value 1, seconds 1 when met
 	evResolutionSLA = 11 // measured; value ±1, seconds 1 when met
+	evHandled       = 12 // the agent's first reply in a conversation (agent row only)
+	evHandledTeam   = 13 // anyone's first reply in a conversation (team row only)
 )
 
 // zeroUUID stands for "the team" in analytics_hourly.agent_id.
@@ -100,18 +102,67 @@ type anEvent struct {
 type anBatch struct {
 	events  []anEvent
 	handled []anEvent
+	// sink, when set, receives the events instead of analytics_events (the
+	// backfill sums them in memory and writes rollup rows directly).
+	sink foldGroups
 }
 
 func (b *anBatch) add(ws, app string, agent *string, conv string, at time.Time, kind, value int, seconds *int64) {
 	b.events = append(b.events, anEvent{ws: ws, app: app, agent: agent, conv: conv, at: at, kind: kind, value: value, seconds: seconds})
 }
 
-// handledBy records that agent replied in conv this hour.
+// handledBy records that agent replied in conv. Only the first reply per
+// agent (and per conversation, for the team) counts, in the hour it was sent.
 func (b *anBatch) handledBy(ws, app, agent, conv string, at time.Time) {
-	b.handled = append(b.handled, anEvent{ws: ws, app: app, agent: &agent, conv: conv, at: at})
+	team := zeroUUID
+	b.handled = append(b.handled, anEvent{ws: ws, app: app, agent: &agent, conv: conv, at: at},
+		anEvent{ws: ws, app: app, agent: &team, conv: conv, at: at})
 }
 
 func (b *anBatch) flush(tx *core.Tx) error {
+	// First replies first: each new analytics_handled row becomes a "handled"
+	// event, so the count lands in the hourly rollup like everything else.
+	if n := len(b.handled); n > 0 {
+		ws, agent, conv, app := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+		at := make([]time.Time, n)
+		for i, h := range b.handled {
+			ws[i], agent[i], conv[i], app[i], at[i] = h.ws, *h.agent, h.conv, h.app, h.at
+		}
+		rows, err := tx.Query(`insert into analytics_handled (workspace_id, hour, agent_id, conversation_id, app_id)
+		  select distinct on (w, g, c) w, date_trunc('hour', t), g, c, p
+		  from unnest($1::uuid[], $2::timestamptz[], $3::uuid[], $4::uuid[], $5::uuid[]) as x(w, t, g, c, p)
+		  order by w, g, c, t
+		  on conflict do nothing
+		  returning workspace_id::text, hour, agent_id::text, conversation_id::text, app_id::text`, ws, at, agent, conv, app)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var w, g, c, p string
+			var hour time.Time
+			if err := rows.Scan(&w, &hour, &g, &c, &p); err != nil {
+				rows.Close()
+				return err
+			}
+			if g == zeroUUID {
+				b.add(w, p, nil, c, hour, evHandledTeam, 1, nil)
+			} else {
+				who := g
+				b.add(w, p, &who, c, hour, evHandled, 1, nil)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		b.handled = nil
+	}
+	if b.sink != nil {
+		for _, e := range b.events {
+			b.sink.add(e.ws, e.at.UTC().Truncate(time.Hour), e.app, e.agent, e.kind, int64(e.value), e.seconds)
+		}
+		b.events = nil
+	}
 	if n := len(b.events); n > 0 {
 		ws, app, agent, conv := make([]string, n), make([]string, n), make([]*string, n), make([]*string, n)
 		at, kind, value, secs := make([]time.Time, n), make([]int16, n), make([]int32, n), make([]*int32, n)
@@ -132,19 +183,6 @@ func (b *anBatch) flush(tx *core.Tx) error {
 			return err
 		}
 		b.events = nil
-	}
-	if n := len(b.handled); n > 0 {
-		ws, agent, conv, app := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
-		at := make([]time.Time, n)
-		for i, h := range b.handled {
-			ws[i], agent[i], conv[i], app[i], at[i] = h.ws, *h.agent, h.conv, h.app, h.at
-		}
-		if _, err := tx.Exec(`insert into analytics_handled (workspace_id, hour, agent_id, conversation_id, app_id)
-		  select w, date_trunc('hour', t), g, c, p from unnest($1::uuid[], $2::timestamptz[], $3::uuid[], $4::uuid[], $5::uuid[]) as x(w, t, g, c, p)
-		  on conflict do nothing`, ws, at, agent, conv, app); err != nil {
-			return err
-		}
-		b.handled = nil
 	}
 	return nil
 }

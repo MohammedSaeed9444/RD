@@ -173,16 +173,47 @@ into `analytics_hourly (workspace, hour, agent, app)` with counts, sums and
 several instances can fold at once (`for update skip locked`). Reports read the
 rollup rows for the period plus the few not-yet-folded events, so a 30-day
 report reads about 30×24×agents rows instead of millions of messages.
-Distinct "handled" counts read `analytics_handled` (one row per agent,
-conversation and hour). Hours make any whole-hour time zone exact (Baghdad
-UTC+3); medians are read from the histograms (within one bucket, ≈9%).
+"Handled" is a rollup counter too: `analytics_handled` keeps one row per
+agent and conversation (plus one per conversation for the team), and the
+insert that creates it adds a handled event in that hour, so reports never
+scan it. Histograms are summed in SQL bucket by bucket (`unnest`), and SLA
+breaches of waiting conversations are counted in SQL over a partial index.
+Hours make any whole-hour time zone exact (Baghdad UTC+3); medians are read
+from the histograms (within one bucket, ≈9%).
 Small tables stay live: availability, presence, tickets created, contact reasons.
-`rd backfill-analytics` rebuilds rollups from raw history.
+
+`rd backfill-analytics` rebuilds rollups from raw history: pages of 2,000
+conversations go to 4 workers; each replays its conversations through the same
+Go rules as the live path (business-hours timing, SLAs, first replies), sums
+the events in memory and upserts rollup rows directly, skipping
+`analytics_events` and the fold. Upserts go in key order (as in the fold), so
+concurrent writers cannot deadlock. A test checks that the rebuilt report is
+identical to the live one. Run it once after migrating, before the server takes
+traffic.
+
+Measured on a laptop (local Postgres, `DB_POOL_MAX=20`), 30 days of 25,000
+chats a day (750,000 chats, 3 million messages, 30 agents), `tz=Asia/Baghdad`:
+
+| | before | now |
+|---|---|---|
+| `backfill-analytics` | 4 min 26 s (already in 4 workers; the load test measured 645 s for the old serial code) | 1 min 36 s |
+| 30-day `/v1/analytics/overview` | 4.83 s | 0.80 s |
+| 30-day `/v1/analytics/agents` | 3.50 s | 0.24 s |
+| 7-day overview / agents | 1.87 s / 1.65 s | 0.34 s / 0.07 s |
+| today overview / agents | 0.31 s / 0.02 s | 0.27 s / 0.01 s |
+
+The overview's remaining fixed cost is the live "now" block and attention lists.
+
+Benchmark: `RD_ANALYTICS_BENCH=30 go test ./internal/app/ -run AnalyticsAtScale -v -timeout 90m`
+seeds that month, times the backfill and the 1/7/30-day reports
+(`RD_KEEP_DB=1` keeps the database; `RD_TEST_DB=<name>` reuses it).
 
 Differences from the Node figures, by design: "resolved" counts resolutions not
 later reopened (a reopen removes the resolution and adds a reopen); a
 conversation's "new" count goes to the agent who first replied; medians are
-approximate as above. The figures are the same for the usual case.
+approximate as above; "handled" counts a conversation in the period of the
+agent's first reply in it (a conversation first answered before the period and
+answered again inside it is not counted again). The figures are the same for the usual case.
 
 ### 6. Rate limits per driver identity
 

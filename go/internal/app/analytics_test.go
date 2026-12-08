@@ -127,6 +127,13 @@ func TestAnalyticsKPIs(t *testing.T) {
 	if strip(before) != strip(after) {
 		t.Fatalf("folding changed the report:\n%s\n%s", strip(before), strip(after))
 	}
+	// Rebuilding from raw history gives the same report as the live path.
+	if _, err := env.app.BackfillAnalytics(context.Background(), func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	if rebuilt := check("backfilled"); strip(rebuilt) != strip(before) {
+		t.Fatalf("backfill changed the report:\n%s\n%s", strip(before), strip(rebuilt))
+	}
 
 	s := get(expect(t, call(t, "GET", "/v1/analytics/overview?"+aq("&agent="+sara.id), opts{token: owner.token}), 200).Body, "totals")
 	if got := []float64{num(s, "handled"), num(s, "resolved"), num(s, "firstResponses"), num(s, "nextResponses"), num(s, "csat", "count")}; !reflect.DeepEqual(got, []float64{1, 0, 1, 0, 0}) {
@@ -191,7 +198,10 @@ func TestAgentsTableSessions(t *testing.T) {
 	app := createWebApp(t, owner.token)
 	noor := join(t, owner.token, "agent", 1)
 	row := func() any {
-		r := expect(t, call(t, "GET", "/v1/analytics/agents?"+aq(""), opts{token: owner.token}), 200)
+		// Yesterday and today: the history below goes back two hours, which can
+		// cross midnight UTC.
+		from := time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02")
+		r := expect(t, call(t, "GET", "/v1/analytics/agents?from="+from+"&to="+today()+"&tz=UTC", opts{token: owner.token}), 200)
 		for _, x := range get(r.Body, "agents").([]any) {
 			if str(x, "id") == noor.id {
 				return x

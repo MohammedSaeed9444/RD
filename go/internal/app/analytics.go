@@ -30,7 +30,11 @@ import (
 type agg struct {
 	New, FR, FRSum, NR, NRSum, Res, ResSum, Resolves, Reopened             int64
 	FSMet, FSMeas, RSMet, RSMeas, TIn, TOut, Ratings, RatingSum, Satisfied int64
-	FRH, NRH, ResH                                                         []int64
+	// Conversations handled (first replied): HA counts for an agent row, HT for
+	// the team row. Agent events also reach the team aggregate, so the team
+	// figure must come from HT, never HA.
+	HA, HT         int64
+	FRH, NRH, ResH []int64
 }
 
 func newAgg() *agg {
@@ -78,7 +82,19 @@ func (g *agg) apply(kind int, value int64, seconds *int64) {
 	case evResolutionSLA:
 		g.RSMeas += value
 		g.RSMet += value * s
+	case evHandled:
+		g.HA += value
+	case evHandledTeam:
+		g.HT += value
 	}
+}
+
+// handled is the conversations handled for a rollup row of this agent.
+func (g *agg) handled(agent string) int64 {
+	if agent == zeroUUID {
+		return g.HT
+	}
+	return g.HA
 }
 
 func addHist(dst, src []int64) {
@@ -106,6 +122,8 @@ func (g *agg) merge(o *agg) {
 	g.Ratings += o.Ratings
 	g.RatingSum += o.RatingSum
 	g.Satisfied += o.Satisfied
+	g.HA += o.HA
+	g.HT += o.HT
 	addHist(g.FRH, o.FRH)
 	addHist(g.NRH, o.NRH)
 	addHist(g.ResH, o.ResH)
@@ -142,6 +160,90 @@ type foldKey struct {
 	hour           time.Time
 }
 
+// foldGroups sums events by rollup row: every event counts for the team row,
+// and for its agent's row when it has one.
+type foldGroups map[foldKey]*agg
+
+func (fg foldGroups) add(ws string, hour time.Time, app string, agent *string, kind int, value int64, secs *int64) {
+	k := foldKey{ws: ws, hour: hour, app: app, agent: zeroUUID}
+	fg.get(k).apply(kind, value, secs)
+	if agent != nil {
+		k.agent = *agent
+		fg.get(k).apply(kind, value, secs)
+	}
+}
+
+func (fg foldGroups) get(k foldKey) *agg {
+	g := fg[k]
+	if g == nil {
+		g = newAgg()
+		fg[k] = g
+	}
+	return g
+}
+
+// upsertHourly adds the groups to analytics_hourly, in key order: concurrent
+// writers (several instances folding, the backfill's workers) then lock shared
+// rows in the same order and cannot deadlock.
+func upsertHourly(tx *core.Tx, groups foldGroups) error {
+	if len(groups) == 0 {
+		return nil
+	}
+	keys := make([]foldKey, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.ws != b.ws {
+			return a.ws < b.ws
+		}
+		if !a.hour.Equal(b.hour) {
+			return a.hour.Before(b.hour)
+		}
+		if a.app != b.app {
+			return a.app < b.app
+		}
+		return a.agent < b.agent
+	})
+	b := &pgx.Batch{}
+	for _, k := range keys {
+		g := groups[k]
+		b.Queue(`insert into analytics_hourly (workspace_id, hour, app_id, agent_id, new_conversations,
+		    first_responses, first_response_sum, first_response_hist, next_responses, next_response_sum, next_response_hist,
+		    resolved, resolution_sum, resolution_hist, resolves, reopened, first_sla_met, first_sla_measured,
+		    resolution_sla_met, resolution_sla_measured, transfers_in, transfers_out, ratings, rating_sum, satisfied, handled)
+		  values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+		  on conflict (workspace_id, hour, app_id, agent_id) do update set
+		    new_conversations = analytics_hourly.new_conversations + excluded.new_conversations,
+		    first_responses = analytics_hourly.first_responses + excluded.first_responses,
+		    first_response_sum = analytics_hourly.first_response_sum + excluded.first_response_sum,
+		    first_response_hist = int_array_add(analytics_hourly.first_response_hist, excluded.first_response_hist),
+		    next_responses = analytics_hourly.next_responses + excluded.next_responses,
+		    next_response_sum = analytics_hourly.next_response_sum + excluded.next_response_sum,
+		    next_response_hist = int_array_add(analytics_hourly.next_response_hist, excluded.next_response_hist),
+		    resolved = analytics_hourly.resolved + excluded.resolved,
+		    resolution_sum = analytics_hourly.resolution_sum + excluded.resolution_sum,
+		    resolution_hist = int_array_add(analytics_hourly.resolution_hist, excluded.resolution_hist),
+		    resolves = analytics_hourly.resolves + excluded.resolves,
+		    reopened = analytics_hourly.reopened + excluded.reopened,
+		    first_sla_met = analytics_hourly.first_sla_met + excluded.first_sla_met,
+		    first_sla_measured = analytics_hourly.first_sla_measured + excluded.first_sla_measured,
+		    resolution_sla_met = analytics_hourly.resolution_sla_met + excluded.resolution_sla_met,
+		    resolution_sla_measured = analytics_hourly.resolution_sla_measured + excluded.resolution_sla_measured,
+		    transfers_in = analytics_hourly.transfers_in + excluded.transfers_in,
+		    transfers_out = analytics_hourly.transfers_out + excluded.transfers_out,
+		    ratings = analytics_hourly.ratings + excluded.ratings,
+		    rating_sum = analytics_hourly.rating_sum + excluded.rating_sum,
+		    satisfied = analytics_hourly.satisfied + excluded.satisfied,
+		    handled = analytics_hourly.handled + excluded.handled`,
+			k.ws, k.hour, k.app, k.agent, g.New, g.FR, g.FRSum, hist32(g.FRH), g.NR, g.NRSum, hist32(g.NRH),
+			g.Res, g.ResSum, hist32(g.ResH), g.Resolves, g.Reopened, g.FSMet, g.FSMeas, g.RSMet, g.RSMeas,
+			g.TIn, g.TOut, g.Ratings, g.RatingSum, g.Satisfied, g.handled(k.agent))
+	}
+	return tx.SendBatch(b).Close()
+}
+
 // foldAnalytics moves appended events into the hourly rollups. Several
 // instances can run it at once: each takes a different batch (skip locked).
 func (a *App) foldAnalytics(ctx context.Context) (int, error) {
@@ -155,22 +257,15 @@ func (a *App) foldAnalytics(ctx context.Context) (int, error) {
 			if err != nil {
 				return err
 			}
-			groups := map[foldKey]*agg{}
-			get := func(k foldKey) *agg {
-				g := groups[k]
-				if g == nil {
-					g = newAgg()
-					groups[k] = g
-				}
-				return g
-			}
+			groups := foldGroups{}
 			for rows.Next() {
-				var k foldKey
+				var ws, app string
+				var hour time.Time
 				var agent *string
 				var kind int16
 				var value int32
 				var secs *int32
-				if err := rows.Scan(&k.ws, &k.hour, &k.app, &agent, &kind, &value, &secs); err != nil {
+				if err := rows.Scan(&ws, &hour, &app, &agent, &kind, &value, &secs); err != nil {
 					rows.Close()
 					return err
 				}
@@ -179,54 +274,13 @@ func (a *App) foldAnalytics(ctx context.Context) (int, error) {
 				if secs != nil {
 					s = i64(int64(*secs))
 				}
-				k.agent = zeroUUID
-				get(k).apply(int(kind), int64(value), s)
-				if agent != nil {
-					k.agent = *agent
-					get(k).apply(int(kind), int64(value), s)
-				}
+				groups.add(ws, hour, app, agent, int(kind), int64(value), s)
 			}
 			rows.Close()
 			if err := rows.Err(); err != nil {
 				return err
 			}
-			if len(groups) == 0 {
-				return nil
-			}
-			b := &pgx.Batch{}
-			for k, g := range groups {
-				b.Queue(`insert into analytics_hourly (workspace_id, hour, app_id, agent_id, new_conversations,
-				    first_responses, first_response_sum, first_response_hist, next_responses, next_response_sum, next_response_hist,
-				    resolved, resolution_sum, resolution_hist, resolves, reopened, first_sla_met, first_sla_measured,
-				    resolution_sla_met, resolution_sla_measured, transfers_in, transfers_out, ratings, rating_sum, satisfied)
-				  values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
-				  on conflict (workspace_id, hour, app_id, agent_id) do update set
-				    new_conversations = analytics_hourly.new_conversations + excluded.new_conversations,
-				    first_responses = analytics_hourly.first_responses + excluded.first_responses,
-				    first_response_sum = analytics_hourly.first_response_sum + excluded.first_response_sum,
-				    first_response_hist = int_array_add(analytics_hourly.first_response_hist, excluded.first_response_hist),
-				    next_responses = analytics_hourly.next_responses + excluded.next_responses,
-				    next_response_sum = analytics_hourly.next_response_sum + excluded.next_response_sum,
-				    next_response_hist = int_array_add(analytics_hourly.next_response_hist, excluded.next_response_hist),
-				    resolved = analytics_hourly.resolved + excluded.resolved,
-				    resolution_sum = analytics_hourly.resolution_sum + excluded.resolution_sum,
-				    resolution_hist = int_array_add(analytics_hourly.resolution_hist, excluded.resolution_hist),
-				    resolves = analytics_hourly.resolves + excluded.resolves,
-				    reopened = analytics_hourly.reopened + excluded.reopened,
-				    first_sla_met = analytics_hourly.first_sla_met + excluded.first_sla_met,
-				    first_sla_measured = analytics_hourly.first_sla_measured + excluded.first_sla_measured,
-				    resolution_sla_met = analytics_hourly.resolution_sla_met + excluded.resolution_sla_met,
-				    resolution_sla_measured = analytics_hourly.resolution_sla_measured + excluded.resolution_sla_measured,
-				    transfers_in = analytics_hourly.transfers_in + excluded.transfers_in,
-				    transfers_out = analytics_hourly.transfers_out + excluded.transfers_out,
-				    ratings = analytics_hourly.ratings + excluded.ratings,
-				    rating_sum = analytics_hourly.rating_sum + excluded.rating_sum,
-				    satisfied = analytics_hourly.satisfied + excluded.satisfied`,
-					k.ws, k.hour, k.app, k.agent, g.New, g.FR, g.FRSum, hist32(g.FRH), g.NR, g.NRSum, hist32(g.NRH),
-					g.Res, g.ResSum, hist32(g.ResH), g.Resolves, g.Reopened, g.FSMet, g.FSMeas, g.RSMet, g.RSMeas,
-					g.TIn, g.TOut, g.Ratings, g.RatingSum, g.Satisfied)
-			}
-			return tx.SendBatch(b).Close()
+			return upsertHourly(tx, groups)
 		})
 		if err != nil {
 			return total, err
@@ -489,27 +543,44 @@ func (a *App) figures(tx *core.Tx, c *anContext, w window, app *string) (*figure
 	tz := c.p.TZ
 	b := &pgx.Batch{}
 	b.Queue(`select ((hour at time zone $3)::date)::text, agent_id::text,
-	    sum(new_conversations)::bigint, sum(first_responses)::bigint, sum(first_response_sum)::bigint, int_array_sum(first_response_hist),
-	    sum(next_responses)::bigint, sum(next_response_sum)::bigint, int_array_sum(next_response_hist),
-	    sum(resolved)::bigint, sum(resolution_sum)::bigint, int_array_sum(resolution_hist),
+	    sum(new_conversations)::bigint, sum(first_responses)::bigint, sum(first_response_sum)::bigint,
+	    sum(next_responses)::bigint, sum(next_response_sum)::bigint,
+	    sum(resolved)::bigint, sum(resolution_sum)::bigint,
 	    sum(resolves)::bigint, sum(reopened)::bigint, sum(first_sla_met)::bigint, sum(first_sla_measured)::bigint,
 	    sum(resolution_sla_met)::bigint, sum(resolution_sla_measured)::bigint, sum(transfers_in)::bigint, sum(transfers_out)::bigint,
-	    sum(ratings)::bigint, sum(rating_sum)::bigint, sum(satisfied)::bigint
+	    sum(ratings)::bigint, sum(rating_sum)::bigint, sum(satisfied)::bigint, sum(handled)::bigint
 	  from analytics_hourly
 	  where hour >= date_trunc('hour', $1::timestamptz) and hour < $2 and ($4::uuid is null or app_id = $4)
 	  group by 1, 2`, w.from, w.to, tz, app)
+	// Histograms summed bucket by bucket (unnest is several times faster than
+	// an aggregate over the arrays). h: 1 first response, 2 next, 3 resolution.
+	b.Queue(`select ((hour at time zone $3)::date)::text, agent_id::text, h, i::int, sum(v)::bigint
+	  from analytics_hourly,
+	    lateral (values (1, first_response_hist), (2, next_response_hist), (3, resolution_hist)) as x(h, a),
+	    unnest(x.a) with ordinality as u(v, i)
+	  where hour >= date_trunc('hour', $1::timestamptz) and hour < $2 and ($4::uuid is null or app_id = $4) and v <> 0
+	  group by 1, 2, 3, 4`, w.from, w.to, tz, app)
 	// Events appended since the last fold; the snapshot keeps them from counting twice.
 	b.Queue(`select ((date_trunc('hour', at) at time zone $3)::date)::text, agent_id::text, kind, value, seconds
 	  from analytics_events
 	  where at >= date_trunc('hour', $1::timestamptz) and at < date_trunc('hour', $2::timestamptz) + interval '1 hour' and ($4::uuid is null or app_id = $4)`, w.from, w.to, tz, app)
-	b.Queue(`select day, agent, count(distinct conversation_id), grouping(day), grouping(agent) from (
-	    select ((hour at time zone $3)::date)::text as day, agent_id::text as agent, conversation_id
-	    from analytics_handled where hour >= date_trunc('hour', $1::timestamptz) and hour < $2 and ($4::uuid is null or app_id = $4)) x
-	  group by grouping sets ((day, agent), (day), (agent), ())`, w.from, w.to, tz, app)
-	b.Queue(`select ((created_at at time zone $3)::date)::text, created_at, assignee_id::text, first_response_at is null, resolved_at is null
-	  from conversations
-	  where created_at >= $1 and created_at < $2 and status in ('open', 'pending') and ($4::uuid is null or app_id = $4)
-	    and created_at < now() - make_interval(secs => $5::float8)`, w.from, w.to, tz, app, float64(min(c.firstTarget, c.resTarget)))
+	if c.hours == nil {
+		// Plain elapsed time: count breaches in SQL instead of shipping every open
+		// conversation. Seconds round to the nearest second, so "took > target"
+		// is "elapsed >= target + 0.5 s".
+		b.Queue(`select ((created_at at time zone $3)::date)::text, assignee_id::text,
+		    count(*) filter (where first_response_at is null and $2::timestamptz - created_at >= make_interval(secs => $5::float8 + 0.5)),
+		    count(*) filter (where resolved_at is null and $2::timestamptz - created_at >= make_interval(secs => $6::float8 + 0.5))
+		  from conversations
+		  where created_at >= $1 and created_at < $2 and status in ('open', 'pending') and ($4::uuid is null or app_id = $4)
+		    and created_at < now() - make_interval(secs => $7::float8)
+		  group by 1, 2`, w.from, w.to, tz, app, float64(c.firstTarget), float64(c.resTarget), float64(min(c.firstTarget, c.resTarget)))
+	} else {
+		b.Queue(`select ((created_at at time zone $3)::date)::text, created_at, assignee_id::text, first_response_at is null, resolved_at is null
+		  from conversations
+		  where created_at >= $1 and created_at < $2 and status in ('open', 'pending') and ($4::uuid is null or app_id = $4)
+		    and created_at < now() - make_interval(secs => $5::float8)`, w.from, w.to, tz, app, float64(min(c.firstTarget, c.resTarget)))
+	}
 	br := tx.SendBatch(b)
 	defer br.Close()
 
@@ -520,14 +591,44 @@ func (a *App) figures(tx *core.Tx, c *anContext, w window, app *string) (*figure
 	for rows.Next() {
 		var day, agent string
 		g := newAgg()
-		var frh, nrh, rh []int32
-		if err := rows.Scan(&day, &agent, &g.New, &g.FR, &g.FRSum, &frh, &g.NR, &g.NRSum, &nrh, &g.Res, &g.ResSum, &rh,
-			&g.Resolves, &g.Reopened, &g.FSMet, &g.FSMeas, &g.RSMet, &g.RSMeas, &g.TIn, &g.TOut, &g.Ratings, &g.RatingSum, &g.Satisfied); err != nil {
+		var handled int64
+		if err := rows.Scan(&day, &agent, &g.New, &g.FR, &g.FRSum, &g.NR, &g.NRSum, &g.Res, &g.ResSum,
+			&g.Resolves, &g.Reopened, &g.FSMet, &g.FSMeas, &g.RSMet, &g.RSMeas, &g.TIn, &g.TOut, &g.Ratings, &g.RatingSum, &g.Satisfied, &handled); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		g.FRH, g.NRH, g.ResH = hist64(frh), hist64(nrh), hist64(rh)
+		g.HA, g.HT = handled, handled // each row is either an agent's or the team's
 		f.at(day, agent).merge(g)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	rows, err = br.Query()
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var day, agent string
+		var h, i int32
+		var v int64
+		if err := rows.Scan(&day, &agent, &h, &i, &v); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if i < 1 || int(i) > histSize {
+			continue
+		}
+		g := f.at(day, agent)
+		switch h {
+		case 1:
+			g.FRH[i-1] += v
+		case 2:
+			g.NRH[i-1] += v
+		case 3:
+			g.ResH[i-1] += v
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -566,66 +667,42 @@ func (a *App) figures(tx *core.Tx, c *anContext, w window, app *string) (*figure
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var day, agent *string
-		var n int64
-		var gd, ga int32
-		if err := rows.Scan(&day, &agent, &n, &gd, &ga); err != nil {
-			rows.Close()
-			return nil, err
+	breach := func(day string, assignee *string, first, res int64) {
+		owners := []string{zeroUUID}
+		if assignee != nil {
+			owners = append(owners, *assignee)
 		}
-		switch {
-		case gd == 0 && ga == 0:
-			if f.hDay[*day] == nil {
-				f.hDay[*day] = map[string]int64{}
+		for _, o := range owners {
+			if first > 0 {
+				f.firstBreach[o] += first
+				if f.firstBreachDay[day] == nil {
+					f.firstBreachDay[day] = map[string]int64{}
+				}
+				f.firstBreachDay[day][o] += first
 			}
-			f.hDay[*day][*agent] = n
-		case gd == 0:
-			if f.hDay[*day] == nil {
-				f.hDay[*day] = map[string]int64{}
-			}
-			f.hDay[*day][""] = n
-		case ga == 0:
-			f.handled[*agent] = n
-		default:
-			f.handled[""] = n
+			f.resBreach[o] += res
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	rows, err = br.Query()
-	if err != nil {
-		return nil, err
 	}
 	for rows.Next() {
 		var day string
-		var created time.Time
 		var assignee *string
+		if c.hours == nil {
+			var first, res int64
+			if err := rows.Scan(&day, &assignee, &first, &res); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			breach(day, assignee, first, res)
+			continue
+		}
+		var created time.Time
 		var noReply, unresolved bool
 		if err := rows.Scan(&day, &created, &assignee, &noReply, &unresolved); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		took := c.hours.Seconds(created, w.to)
-		owners := []string{zeroUUID}
-		if assignee != nil {
-			owners = append(owners, *assignee)
-		}
-		for _, o := range owners {
-			if noReply && took > c.firstTarget {
-				f.firstBreach[o]++
-				if f.firstBreachDay[day] == nil {
-					f.firstBreachDay[day] = map[string]int64{}
-				}
-				f.firstBreachDay[day][o]++
-			}
-			if unresolved && took > c.resTarget {
-				f.resBreach[o]++
-			}
-		}
+		breach(day, assignee, int64(boolInt(noReply && took > c.firstTarget)), int64(boolInt(unresolved && took > c.resTarget)))
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -640,6 +717,26 @@ func (a *App) figures(tx *core.Tx, c *anContext, w window, app *string) (*figure
 				f.total[agent] = t
 			}
 			t.merge(g)
+		}
+	}
+	// Handled: first replies in the period, from the rollups ("" = the team).
+	for day, m := range f.byDay {
+		for agent, g := range m {
+			if f.hDay[day] == nil {
+				f.hDay[day] = map[string]int64{}
+			}
+			if agent == zeroUUID {
+				f.hDay[day][""] = g.HT
+			} else {
+				f.hDay[day][agent] = g.HA
+			}
+		}
+	}
+	for agent, g := range f.total {
+		if agent == zeroUUID {
+			f.handled[""] = g.HT
+		} else {
+			f.handled[agent] = g.HA
 		}
 	}
 	return f, nil

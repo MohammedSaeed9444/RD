@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"rd/internal/core"
@@ -23,42 +25,98 @@ func (a *App) BackfillAnalytics(ctx context.Context, logf func(string, ...any)) 
 	}); err != nil {
 		return 0, err
 	}
-	total := 0
+	// Pages of conversation ids go to a few workers. Each rebuilds its pages
+	// (first replies go to analytics_handled as on the live path), sums the
+	// events in memory and writes rollup rows directly, so the backfill never
+	// goes through analytics_events and the fold.
+	const pageSize, workers = 2000, 4
+	pages := make(chan []string, workers)
+	errs := make(chan error, 2*workers+1)
+	var done atomic.Int64
+	var wg sync.WaitGroup
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			groups := foldGroups{}
+			write := func() error {
+				err := a.DB.SystemTx(ctx, func(tx *core.Tx) error { return upsertHourly(tx, groups) })
+				groups = foldGroups{}
+				return err
+			}
+			defer func() {
+				if err := write(); err != nil {
+					errs <- err
+				}
+			}()
+			for ids := range pages {
+				err := a.DB.SystemTx(ctx, func(tx *core.Tx) error {
+					rows, err := tx.Query(`select `+convCols+` from conversations where id = any($1::uuid[])`, ids)
+					if err != nil {
+						return err
+					}
+					convs, err := scanConvs(rows)
+					if err != nil {
+						return err
+					}
+					return a.backfillPage(tx, convs, groups)
+				})
+				if err == nil && len(groups) > 20000 {
+					err = write()
+				}
+				if err != nil {
+					errs <- err
+					cancel()
+					return
+				}
+				logf("backfill: %d conversations", done.Add(int64(len(ids))))
+			}
+		}()
+	}
 	after := "00000000-0000-0000-0000-000000000000"
-	for {
-		var n int
-		err := a.DB.SystemTx(ctx, func(tx *core.Tx) error {
-			rows, err := tx.Query(`select `+convCols+` from conversations where id > $1 order by id limit 500`, after)
+	var listErr error
+	for ctx.Err() == nil {
+		var ids []string
+		listErr = a.DB.SystemTx(ctx, func(tx *core.Tx) error {
+			rows, err := tx.Query(`select id::text from conversations where id > $1 order by id limit $2`, after, pageSize)
 			if err != nil {
 				return err
 			}
-			convs, err := scanConvs(rows)
-			if err != nil {
-				return err
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				ids = append(ids, id)
 			}
-			n = len(convs)
-			if n == 0 {
-				return nil
-			}
-			after = convs[n-1].ID
-			return a.backfillPage(tx, convs)
+			return rows.Err()
 		})
-		if err != nil {
-			return total, err
-		}
-		total += n
-		if n > 0 {
-			logf("backfill: %d conversations", total)
-		}
-		if n < 500 {
+		if listErr != nil || len(ids) == 0 {
 			break
 		}
-		if _, err := a.foldAnalytics(ctx); err != nil {
-			return total, err
+		after = ids[len(ids)-1]
+		select {
+		case pages <- ids:
+		case <-ctx.Done():
+		}
+		if len(ids) < pageSize {
+			break
 		}
 	}
+	close(pages)
+	wg.Wait()
+	close(errs)
+	if err := <-errs; err != nil {
+		return int(done.Load()), err
+	}
+	if listErr != nil {
+		return int(done.Load()), listErr
+	}
 	_, err := a.foldAnalytics(ctx)
-	return total, err
+	return int(done.Load()), err
 }
 
 type bfMsg struct {
@@ -75,7 +133,7 @@ type bfEvent struct {
 	at       time.Time
 }
 
-func (a *App) backfillPage(tx *core.Tx, convs []*Conv) error {
+func (a *App) backfillPage(tx *core.Tx, convs []*Conv, sink foldGroups) error {
 	ids := make([]string, len(convs))
 	for i, c := range convs {
 		ids[i] = c.ID
@@ -136,7 +194,7 @@ func (a *App) backfillPage(tx *core.Tx, convs []*Conv) error {
 	}
 	rows.Close()
 
-	an := &anBatch{}
+	an := &anBatch{sink: sink}
 	str := func(v any) *string {
 		if s, ok := v.(string); ok && s != "" {
 			return &s
