@@ -242,7 +242,10 @@ input.switch:focus { box-shadow: 0 0 0 3px rgba(22, 163, 74, .25); }
 .kv + .kv { border-top: 1px solid var(--side-sep); }
 .kv-label { color: var(--side-muted); flex: none; }
 .kv-value { text-align: right; overflow-wrap: anywhere; min-width: 0; margin-left: auto; }
-.kv .copy-btn { width: 24px; height: 24px; font-size: 13px; flex: none; align-self: center; margin-left: -4px; }
+.copy-value { all: unset; cursor: pointer; border-radius: 4px; padding: 0 3px; margin: 0 -3px; overflow-wrap: anywhere; }
+.copy-value:hover { background: var(--hover); }
+.copy-value:focus-visible { outline: 2px solid var(--brand); }
+.copy-value.copied { color: var(--side-green); font-weight: 500; }
 .kv-value.muted { color: var(--side-muted); }
 .kv-value.good { color: var(--side-green); font-weight: 500; }
 .kv-value.warn { color: var(--side-warn); font-weight: 500; }
