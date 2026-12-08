@@ -37,16 +37,21 @@ func TestChatGroupsRouteChats(t *testing.T) {
 	}
 
 	// Another agent cannot move someone else's chat.
-	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: customerAgent.token, body: map[string]any{"groupId": ids["Customer"]}}), 403)
-	// Its own agent moves it to Customer: it goes to the Customer agent.
-	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: captainAgent.token, body: map[string]any{"groupId": ids["Customer"]}}), 200)
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: customerAgent.token, body: map[string]any{"groupId": ids["Quality Group"]}}), 403)
+	// A Captain chat never becomes a Customer chat, not even by way of another group.
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: captainAgent.token, body: map[string]any{"groupId": ids["Customer"]}}), 409)
+	expect(t, call(t, "PATCH", "/v1/groups/"+ids["Quality Group"], opts{token: tm.leader.token,
+		body: map[string]any{"memberIds": []string{customerAgent.id}}}), 200)
+	// Its own agent moves it to Quality: it goes to the Quality agent.
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: captainAgent.token, body: map[string]any{"groupId": ids["Quality Group"]}}), 200)
 	c := conv()
-	if str(c, "groupId") != ids["Customer"] || get(c, "assigneeId") != customerAgent.id {
+	if str(c, "groupId") != ids["Quality Group"] || get(c, "assigneeId") != customerAgent.id {
 		t.Fatal("after the move:", get(c, "groupId"), get(c, "assigneeId"))
 	}
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: customerAgent.token, body: map[string]any{"groupId": ids["Customer"]}}), 409)
 	moved := false
 	for _, e := range get(c, "events").([]any) {
-		if str(e, "kind") == "group_changed" && str(e, "data", "to") == "Customer" {
+		if str(e, "kind") == "group_changed" && str(e, "data", "to") == "Quality Group" {
 			moved = true
 		}
 	}

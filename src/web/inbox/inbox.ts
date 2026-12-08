@@ -479,6 +479,11 @@ function groupPicker(c: any, id: string) {
   const tag = userTypeTag(c.app?.name, c.groupId);
   const canMove = auth!.role !== 'agent' || !c.assigneeId || c.assigneeId === auth!.userId;
   if (!groups.length) return tag;
+  // A Captain chat never becomes a Customer chat, nor the other way round (the server refuses it too).
+  const isSide = (n?: string) => /^(captain|customer)$/i.test((n ?? '').trim());
+  const appGroup = groups.find((g) => g.appIds.includes(c.appId))?.name;
+  const side = isSide(appGroup) ? appGroup : groups.find((g) => g.id === c.groupId && isSide(g.name))?.name;
+  const allowed = groups.filter((g) => !side || !isSide(g.name) || g.name.toLowerCase() === side.toLowerCase());
   return h('select', {
     class: `group-picker ${tag.className}`, 'aria-label': 'Group', disabled: !canMove,
     title: canMove ? 'Move this chat to another group' : 'Only its agent or a team leader can move this chat',
@@ -489,7 +494,7 @@ function groupPicker(c: any, id: string) {
     },
   },
   c.groupId ? null : h('option', { value: '' }, tag.textContent ?? 'No group'),
-  ...groups.map((g) => h('option', { value: g.id, selected: g.id === c.groupId }, g.name)));
+  ...allowed.map((g) => h('option', { value: g.id, selected: g.id === c.groupId }, g.name)));
 }
 
 /**

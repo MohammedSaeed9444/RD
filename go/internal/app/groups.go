@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"rd/internal/core"
 )
@@ -60,6 +61,12 @@ func (a *App) listGroups(w http.ResponseWriter, r *http.Request, ag *Agent) (any
 		return err
 	})
 	return out, err
+}
+
+// isSide says whether a group is Captain or Customer, the two that a chat cannot switch between.
+func isSide(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	return n == "captain" || n == "customer"
 }
 
 func groupName(in *core.In, required bool) *string {
@@ -242,6 +249,18 @@ func (a *App) moveToGroup(w http.ResponseWriter, r *http.Request, ag *Agent) (an
 			}
 			if err != nil {
 				return err
+			}
+		}
+		// A Captain chat never becomes a Customer chat, nor the other way round. Which
+		// one a chat is comes from its app's starting group, else from its current group.
+		if toName != nil && isSide(*toName) {
+			var side *string
+			_ = tx.QueryRow(`select g.name from apps p join chat_groups g on g.id = p.default_group_id where p.id = $1`, before.AppID).Scan(&side)
+			if side == nil || !isSide(*side) {
+				side = fromName
+			}
+			if side != nil && isSide(*side) && !strings.EqualFold(*side, *toName) {
+				return core.Fail(409, "cannot_switch_captain_customer")
 			}
 		}
 		if deref(before.GroupID) == deref(group) {
