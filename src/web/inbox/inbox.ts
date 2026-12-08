@@ -531,13 +531,6 @@ async function conversationDetail(id: string, data?: Promise<any>) {
   const primary = c.status === 'open' || c.status === 'pending'
     ? h('button', { class: 'primary', onclick: () => setStatus('resolved') }, '✓ Resolve')
     : c.status === 'resolved' ? h('button', { class: 'primary', onclick: () => setStatus('open') }, 'Reopen') : null;
-  const more = c.status === 'open'
-    ? h('select', { class: 'split', 'aria-label': 'More status options', onchange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; if (v) setStatus(v); } },
-      h('option', { value: '' }, '▾'), h('option', { value: 'pending' }, 'Waiting on customer'))
-    : c.status === 'pending'
-      ? h('select', { class: 'split', 'aria-label': 'More status options', onchange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; if (v) setStatus(v); } },
-        h('option', { value: '' }, '▾'), h('option', { value: 'open' }, 'Back to open'))
-      : null;
 
   // Admins and the owner move any conversation to anyone. Agents take unassigned
   // conversations for themselves and hand back their own; the server enforces this too.
@@ -593,9 +586,8 @@ async function conversationDetail(id: string, data?: Promise<any>) {
     // A resolution is a box with who resolved it and why, and the time under it.
     if (e.toStatus === 'resolved' && e.fromStatus && e.actorType !== 'timer') {
       entries.push({ at: e.createdAt, el: [h('div', { class: 'resolve-card' },
-        h('div', { class: 'resolve-box' },
-          h('div', { class: 'resolve-title' }, `✓ Resolved by ${e.actorType === 'agent' ? memberName(e.actorUserId) : custName}`),
-          e.data?.reason ? h('div', { class: 'resolve-reason', dir: 'auto' }, `Reason: ${e.data.reason}`) : null),
+        h('div', { class: 'resolve-box', dir: 'auto' },
+          `✓ Resolved by ${e.actorType === 'agent' ? memberName(e.actorUserId) : custName}${e.data?.reason ? ` · ${e.data.reason}` : ''}`),
         h('time', { class: 'resolve-time', datetime: e.createdAt, title: when(e.createdAt) }, clock(e.createdAt)))] });
       continue;
     }
@@ -726,15 +718,10 @@ ${drafts.get(id)}` : ''}`);
 
   return h('section', { class: 'conversation', 'aria-label': 'Conversation' },
     h('div', { class: 'conv-main' },
+      // Header: the agent on the left, the resolve button on the right, nothing else.
       h('div', { class: 'conv-head' },
-        avatar(custName, 'md'),
-        h('div', { class: 'grow conv-head-text' },
-          h('div', { class: 'conv-title', dir: 'auto' }, custName),
-          h('div', { class: 'row crumbs' },
-            h('span', {}, [c.app?.name, 'Web chat'].filter(Boolean).join(' · ')),
-            h('span', { class: 'dot-sep' }, '•'), badge(c.status),
-            h('span', { class: 'dot-sep' }, '•'), h('span', {}, 'Assigned to'), assign)),
-        h('div', { class: 'split-btn' }, primary, more)),
+        h('label', { class: 'head-field grow' }, h('span', { class: 'head-label' }, 'Agent'), assign),
+        primary),
       thread, h('div', { class: 'composer-wrap' }, composer)),
     contactPanel(c, id));
 }
