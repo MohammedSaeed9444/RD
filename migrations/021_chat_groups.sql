@@ -50,8 +50,8 @@ alter table conversation_events add constraint conversation_events_kind_check
   check (kind in ('status', 'assigned', 'label_added', 'label_removed', 'group_changed'));
 
 -- Every workspace starts with Captain, Customer, Quality, Emergency and Payment groups, in that
--- order. Apps whose name says driver or captain send new chats to Captain, the others to
--- Customer; existing chats follow their app.
+-- order. Apps whose name says driver or captain send new chats to Quality Group, the others
+-- to Customer; existing chats follow their app.
 insert into chat_groups (id, workspace_id, name, created_at)
 select gen_random_uuid(), w.id, g.name, now() + g.pos * interval '1 millisecond'
 from workspaces w cross join (values ('Captain', 0), ('Customer', 1), ('Quality Group', 2), ('Emergency Group', 3), ('Payment Group', 4)) as g(name, pos)
@@ -60,7 +60,7 @@ where not exists (select 1 from chat_groups x where x.workspace_id = w.id);
 update apps a set default_group_id = g.id
 from chat_groups g
 where g.workspace_id = a.workspace_id
-  and g.name = case when a.name ~* '(captain|driver|كابتن|سائق)' then 'Captain' else 'Customer' end;
+  and g.name = case when a.name ~* '(captain|driver|كابتن|سائق)' then 'Quality Group' else 'Customer' end;
 
 update conversations c set group_id = a.default_group_id
 from apps a where a.id = c.app_id and c.group_id is null and a.default_group_id is not null;

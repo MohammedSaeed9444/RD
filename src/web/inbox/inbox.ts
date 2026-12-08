@@ -375,12 +375,12 @@ function replyDot(state: string | null | undefined) {
 const isDriverApp = (appName: string | null | undefined) => /captain|driver|كابتن|سائق/i.test(appName ?? '');
 const groupName = (id: string | null | undefined) => groups.find((g) => g.id === id)?.name ?? null;
 
-/** The chat's group: teal for Captain (drivers), gray for the others. Without a group, Driver or Customer from the app. */
+/** Driver (teal) or Customer (gray), from the chat's app; the group shows on hover. */
 function userTypeTag(appName: string | null | undefined, groupId?: string | null) {
-  const name = groupName(groupId);
-  const driver = name ? isDriverApp(name) : isDriverApp(appName);
-  return h('span', { class: `user-tag ${driver ? 'driver' : 'customer'}`, title: appName ?? undefined, dir: 'auto' },
-    name ?? (driver ? 'Driver' : 'Customer'));
+  const driver = isDriverApp(appName);
+  const group = groupName(groupId);
+  return h('span', { class: `user-tag ${driver ? 'driver' : 'customer'}`, title: group ? `${group} · ${appName ?? ''}` : appName ?? undefined, dir: 'auto' },
+    driver ? 'Driver' : 'Customer');
 }
 
 async function conversationsView() {
@@ -479,11 +479,9 @@ function groupPicker(c: any, id: string) {
   const tag = userTypeTag(c.app?.name, c.groupId);
   const canMove = auth!.role !== 'agent' || !c.assigneeId || c.assigneeId === auth!.userId;
   if (!groups.length) return tag;
-  // A Captain chat never becomes a Customer chat, nor the other way round (the server refuses it too).
-  const isSide = (n?: string) => /^(captain|customer)$/i.test((n ?? '').trim());
-  const appGroup = groups.find((g) => g.appIds.includes(c.appId))?.name;
-  const side = isSide(appGroup) ? appGroup : groups.find((g) => g.id === c.groupId && isSide(g.name))?.name;
-  const allowed = groups.filter((g) => !side || !isSide(g.name) || g.name.toLowerCase() === side.toLowerCase());
+  // A driver's chat never goes to Customer, and a customer's chat never to Captain (the server refuses it too).
+  const wrongSide = isDriverApp(c.app?.name) ? 'customer' : 'captain';
+  const allowed = groups.filter((g) => g.id === c.groupId || g.name.trim().toLowerCase() !== wrongSide);
   return h('select', {
     class: `group-picker ${tag.className}`, 'aria-label': 'Group', disabled: !canMove,
     title: canMove ? 'Move this chat to another group' : 'Only its agent or a team leader can move this chat',
@@ -493,7 +491,7 @@ function groupPicker(c: any, id: string) {
       render();
     },
   },
-  c.groupId ? null : h('option', { value: '' }, tag.textContent ?? 'No group'),
+  c.groupId ? null : h('option', { value: '' }, 'No group'),
   ...allowed.map((g) => h('option', { value: g.id, selected: g.id === c.groupId }, g.name)));
 }
 

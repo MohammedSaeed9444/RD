@@ -2,56 +2,60 @@ package app
 
 import "testing"
 
+func groupIDs(t *testing.T, token string) (map[string]string, map[string][]any) {
+	t.Helper()
+	ids, apps := map[string]string{}, map[string][]any{}
+	for _, g := range expect(t, call(t, "GET", "/v1/groups", opts{token: token}), 200).Body.([]any) {
+		ids[str(g, "name")] = str(g, "id")
+		apps[str(g, "name")] = get(g, "appIds").([]any)
+	}
+	return ids, apps
+}
+
 // Chats go to their group's agents; moving a chat to another group hands it to that group.
 func TestChatGroupsRouteChats(t *testing.T) {
 	tm := newTeam(t, 2)
-	captainAgent, customerAgent := tm.staff[0], tm.staff[1]
-	ids := map[string]string{}
-	for _, g := range expect(t, call(t, "GET", "/v1/groups", opts{token: tm.leader.token}), 200).Body.([]any) {
-		ids[str(g, "name")] = str(g, "id")
-	}
+	qualityAgent, emergencyAgent := tm.staff[0], tm.staff[1]
+	ids, _ := groupIDs(t, tm.leader.token)
 	if len(ids) != 5 || ids["Captain"] == "" || ids["Customer"] == "" || ids["Quality Group"] == "" || ids["Emergency Group"] == "" || ids["Payment Group"] == "" {
 		t.Fatal("a new workspace should start with Captain, Customer, Quality, Emergency and Payment groups:", ids)
 	}
-	// The test app is a web app, so its new chats start in Customer; send them to Captain instead.
-	expect(t, call(t, "PATCH", "/v1/groups/"+ids["Captain"], opts{token: tm.leader.token,
-		body: map[string]any{"memberIds": []string{captainAgent.id}, "appIds": []string{tm.app.id}}}), 200)
-	expect(t, call(t, "PATCH", "/v1/groups/"+ids["Customer"], opts{token: tm.leader.token,
-		body: map[string]any{"memberIds": []string{customerAgent.id}}}), 200)
+	// The test app is a customers' app, so its new chats start in Customer; send them to Quality instead.
+	expect(t, call(t, "PATCH", "/v1/groups/"+ids["Quality Group"], opts{token: tm.leader.token,
+		body: map[string]any{"memberIds": []string{qualityAgent.id}, "appIds": []string{tm.app.id}}}), 200)
+	expect(t, call(t, "PATCH", "/v1/groups/"+ids["Emergency Group"], opts{token: tm.leader.token,
+		body: map[string]any{"memberIds": []string{emergencyAgent.id}}}), 200)
 	// Only admins manage groups.
-	expect(t, call(t, "POST", "/v1/groups", opts{token: captainAgent.token, body: map[string]any{"name": "Nope"}}), 403)
+	expect(t, call(t, "POST", "/v1/groups", opts{token: qualityAgent.token, body: map[string]any{"name": "Nope"}}), 403)
 
-	// Only the customer agent is free, but the chat is a Captain chat: it waits.
-	tm.available(t, customerAgent, true)
+	// Only the emergency agent is free, but the chat is a Quality chat: it waits.
+	tm.available(t, emergencyAgent, true)
 	id := tm.chat(t)
 	conv := func() any { return expect(t, call(t, "GET", "/v1/conversations/"+id, opts{token: tm.leader.token}), 200).Body }
 	if got := get(conv(), "assigneeId"); got != nil {
-		t.Fatal("a Captain chat went to a Customer agent:", got)
+		t.Fatal("a Quality chat went to an Emergency agent:", got)
 	}
-	if got := str(conv(), "groupId"); got != ids["Captain"] {
+	if got := str(conv(), "groupId"); got != ids["Quality Group"] {
 		t.Fatal("new chat group:", got)
 	}
-	tm.available(t, captainAgent, true)
-	if got := get(conv(), "assigneeId"); got != captainAgent.id {
-		t.Fatal("the Captain agent did not get the waiting Captain chat:", got)
+	tm.available(t, qualityAgent, true)
+	if got := get(conv(), "assigneeId"); got != qualityAgent.id {
+		t.Fatal("the Quality agent did not get the waiting Quality chat:", got)
 	}
 
 	// Another agent cannot move someone else's chat.
-	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: customerAgent.token, body: map[string]any{"groupId": ids["Quality Group"]}}), 403)
-	// A Captain chat never becomes a Customer chat, not even by way of another group.
-	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: captainAgent.token, body: map[string]any{"groupId": ids["Customer"]}}), 409)
-	expect(t, call(t, "PATCH", "/v1/groups/"+ids["Quality Group"], opts{token: tm.leader.token,
-		body: map[string]any{"memberIds": []string{customerAgent.id}}}), 200)
-	// Its own agent moves it to Quality: it goes to the Quality agent.
-	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: captainAgent.token, body: map[string]any{"groupId": ids["Quality Group"]}}), 200)
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: emergencyAgent.token, body: map[string]any{"groupId": ids["Emergency Group"]}}), 403)
+	// A customer's chat never goes to Captain.
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: qualityAgent.token, body: map[string]any{"groupId": ids["Captain"]}}), 409)
+	// Its own agent escalates it to Emergency: it goes to the Emergency agent.
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: qualityAgent.token, body: map[string]any{"groupId": ids["Emergency Group"]}}), 200)
 	c := conv()
-	if str(c, "groupId") != ids["Quality Group"] || get(c, "assigneeId") != customerAgent.id {
+	if str(c, "groupId") != ids["Emergency Group"] || get(c, "assigneeId") != emergencyAgent.id {
 		t.Fatal("after the move:", get(c, "groupId"), get(c, "assigneeId"))
 	}
-	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: customerAgent.token, body: map[string]any{"groupId": ids["Customer"]}}), 409)
 	moved := false
 	for _, e := range get(c, "events").([]any) {
-		if str(e, "kind") == "group_changed" && str(e, "data", "to") == "Quality Group" {
+		if str(e, "kind") == "group_changed" && str(e, "data", "to") == "Emergency Group" {
 			moved = true
 		}
 	}
@@ -60,15 +64,33 @@ func TestChatGroupsRouteChats(t *testing.T) {
 	}
 
 	// A group nobody works is open to everyone: the chat stays with its agent.
-	pay := str(expect(t, call(t, "POST", "/v1/groups", opts{token: tm.leader.token, body: map[string]any{"name": "Payments"}}), 201).Body, "id")
-	expect(t, call(t, "POST", "/v1/groups", opts{token: tm.leader.token, body: map[string]any{"name": "payments"}}), 409)
-	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: customerAgent.token, body: map[string]any{"groupId": pay}}), 200)
-	if got := get(conv(), "assigneeId"); got != customerAgent.id {
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: emergencyAgent.token, body: map[string]any{"groupId": ids["Payment Group"]}}), 200)
+	if got := get(conv(), "assigneeId"); got != emergencyAgent.id {
 		t.Fatal("a chat in an empty group lost its agent:", got)
 	}
+	expect(t, call(t, "POST", "/v1/groups", opts{token: tm.leader.token, body: map[string]any{"name": "payment group"}}), 409)
 	// Deleting a group leaves its chats without one.
-	expect(t, call(t, "DELETE", "/v1/groups/"+pay, opts{token: tm.leader.token}), 200)
+	expect(t, call(t, "DELETE", "/v1/groups/"+ids["Payment Group"], opts{token: tm.leader.token}), 200)
 	if got := get(conv(), "groupId"); got != nil {
 		t.Fatal("chat still in a deleted group:", got)
 	}
+}
+
+// New driver chats start in Quality, and a driver's chat never goes to Customer.
+func TestDriverChatsStartInQuality(t *testing.T) {
+	tm := newTeam(t, 1)
+	r := expect(t, call(t, "POST", "/v1/apps", opts{token: tm.leader.token, body: map[string]any{"name": "Driver", "platform": "web", "allowedDomains": []string{"host.test"}}}), 201)
+	tm.app = webApp{id: str(r.Body, "app", "id"), widgetKey: str(r.Body, "app", "widgetKey"), kid: str(r.Body, "signingKey", "kid"), secret: str(r.Body, "signingKey", "secret")}
+	ids, apps := groupIDs(t, tm.leader.token)
+	if len(apps["Quality Group"]) != 1 || apps["Quality Group"][0] != tm.app.id {
+		t.Fatal("the driver app's chats should start in Quality:", apps)
+	}
+	id := tm.chat(t)
+	conv := expect(t, call(t, "GET", "/v1/conversations/"+id, opts{token: tm.leader.token}), 200).Body
+	if str(conv, "groupId") != ids["Quality Group"] {
+		t.Fatal("new driver chat group:", str(conv, "groupId"))
+	}
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: tm.leader.token, body: map[string]any{"groupId": ids["Customer"]}}), 409)
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: tm.leader.token, body: map[string]any{"groupId": ids["Emergency Group"]}}), 200)
+	expect(t, call(t, "POST", "/v1/conversations/"+id+"/group", opts{token: tm.leader.token, body: map[string]any{"groupId": ids["Captain"]}}), 200)
 }

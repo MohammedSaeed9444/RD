@@ -63,6 +63,11 @@ func (a *App) listGroups(w http.ResponseWriter, r *http.Request, ag *Agent) (any
 	return out, err
 }
 
+var driverAppRe = regexp.MustCompile(`(?i)(captain|driver|كابتن|سائق)`)
+
+// isDriverApp says whether an app is the drivers' app, from its name.
+func isDriverApp(name string) bool { return driverAppRe.MatchString(name) }
+
 // isSide says whether a group is Captain or Customer, the two that a chat cannot switch between.
 func isSide(name string) bool {
 	n := strings.ToLower(strings.TrimSpace(name))
@@ -251,15 +256,14 @@ func (a *App) moveToGroup(w http.ResponseWriter, r *http.Request, ag *Agent) (an
 				return err
 			}
 		}
-		// A Captain chat never becomes a Customer chat, nor the other way round. Which
-		// one a chat is comes from its app's starting group, else from its current group.
+		// A driver's chat never goes to Customer, and a customer's chat never to Captain.
+		// Which one a chat is comes from its app.
 		if toName != nil && isSide(*toName) {
-			var side *string
-			_ = tx.QueryRow(`select g.name from apps p join chat_groups g on g.id = p.default_group_id where p.id = $1`, before.AppID).Scan(&side)
-			if side == nil || !isSide(*side) {
-				side = fromName
+			var app string
+			if err := tx.QueryRow(`select name from apps where id = $1`, before.AppID).Scan(&app); err != nil {
+				return err
 			}
-			if side != nil && isSide(*side) && !strings.EqualFold(*side, *toName) {
+			if isDriverApp(app) != strings.EqualFold(strings.TrimSpace(*toName), "captain") {
 				return core.Fail(409, "cannot_switch_captain_customer")
 			}
 		}
