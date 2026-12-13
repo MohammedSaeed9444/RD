@@ -129,7 +129,25 @@ input.switch:focus { box-shadow: 0 0 0 3px rgba(22, 163, 74, .25); }
 .conv-item .item-body { gap: 2px; }
 .conv-item:hover { background: var(--hover); }
 /* The list behind the cards is a shade apart from the cards themselves. */
-section.list { background: var(--track); }
+/* The list: frosted glass (soft colour glowing through a milky veil) with the cards floating above it.
+   The background stays put while the cards scroll over it. */
+section.list { background:
+  linear-gradient(rgba(255, 255, 255, .42), rgba(255, 255, 255, .42)),
+  radial-gradient(70% 45% at 10% 8%, rgba(29, 122, 242, .30), transparent 70%),
+  radial-gradient(65% 45% at 95% 45%, rgba(29, 158, 117, .26), transparent 70%),
+  radial-gradient(70% 45% at 20% 92%, rgba(175, 82, 222, .22), transparent 70%),
+  var(--track); }
+:root[data-theme="dark"] section.list { background:
+  linear-gradient(rgba(18, 19, 22, .45), rgba(18, 19, 22, .45)),
+  radial-gradient(70% 45% at 10% 8%, rgba(29, 122, 242, .34), transparent 70%),
+  radial-gradient(65% 45% at 95% 45%, rgba(29, 158, 117, .28), transparent 70%),
+  radial-gradient(70% 45% at 20% 92%, rgba(175, 82, 222, .26), transparent 70%),
+  var(--track); }
+section.list .conv-item { background: var(--surface); border-color: color-mix(in srgb, var(--line) 70%, transparent);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 8px 20px rgba(16, 24, 40, .10); }
+:root[data-theme="dark"] section.list .conv-item { box-shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 22px rgba(0, 0, 0, .45); }
+section.list .conv-item:hover { background: var(--hover); }
+section.list .conv-item.selected { background: color-mix(in srgb, var(--brand) 12%, var(--surface)); border-color: var(--brand); }
 .conv-item:last-child { margin-bottom: 10px; }
 .conv-item { position: relative; }
 .top-right { gap: 6px; flex: none; }
@@ -163,7 +181,7 @@ section.list { background: var(--track); }
 
 /* Conversation */
 .conversation { display: grid; grid-template-columns: 1fr 280px; min-height: 0; min-width: 0; }
-.conv-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--surface-2); position: relative; }
+.conv-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--surface-2); }
 .conv-head { display: flex; align-items: center; gap: 12px; padding: 12px 20px; background: var(--glass); border-bottom: 1px solid var(--line-soft);
   backdrop-filter: saturate(180%) blur(8px); box-shadow: 0 1px 0 rgba(16, 24, 40, .02); }
 .conv-head-text { min-width: 0; }
@@ -218,16 +236,10 @@ section.list { background: var(--track); }
 .activity::before, .activity::after { content: ""; flex: 0 0 28px; height: 1px; background: var(--line); }
 
 /* Composer: a floating, slightly raised card. */
-/* A frosted-glass strip over the bottom of the thread (messages scroll behind it, blurred),
-   with the message card floating above it. */
-.composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px max(20px, calc((100% - 900px) / 2)) 20px;
-  background: color-mix(in srgb, var(--surface-2) 35%, transparent); -webkit-backdrop-filter: blur(20px) saturate(1.8); backdrop-filter: blur(20px) saturate(1.8);
-  border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.composer-wrap { padding: 0 max(20px, calc((100% - 900px) / 2)) 18px; }
 .composer { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px 10px; background: var(--surface); border: 1px solid var(--composer-line); border-radius: 14px; position: relative;
-  box-shadow: 0 2px 6px rgba(16, 24, 40, .06), 0 14px 34px rgba(16, 24, 40, .16); transition: border-color .15s, box-shadow .15s; }
-.composer:focus-within { border-color: var(--composer-focus); box-shadow: 0 0 0 3px rgba(29, 122, 242, .12), 0 14px 34px rgba(16, 24, 40, .18); }
-/* On the dark theme the card needs a deeper shadow and a faint light edge to lift off the glass. */
-:root[data-theme="dark"] .composer { border-color: #3a3f47; box-shadow: 0 2px 6px rgba(0, 0, 0, .35), 0 16px 38px rgba(0, 0, 0, .55); }
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 24px rgba(16, 24, 40, .07); transition: border-color .15s, box-shadow .15s; }
+.composer:focus-within { border-color: var(--composer-focus); box-shadow: 0 0 0 3px rgba(29, 122, 242, .12), 0 8px 24px rgba(16, 24, 40, .08); }
 .composer.note { background: var(--note-composer); border-color: var(--note-composer-line); }
 .composer.note:focus-within { border-color: var(--note-composer-focus); box-shadow: 0 0 0 3px rgba(245, 158, 11, .14), 0 8px 24px rgba(16, 24, 40, .08); }
 .composer-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -479,3 +491,6 @@ table.convs td:first-child { max-width: 180px; overflow: hidden; text-overflow: 
 .an-status button { padding: 6px 14px; }
 .status-available { color: var(--green); }
 .status-offline, .status-removed { color: var(--muted); }
+/* The list's top bar is frosted too: cards blur as they scroll under it. */
+section.list .list-head { background: color-mix(in srgb, var(--surface) 55%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.6); backdrop-filter: blur(16px) saturate(1.6); }

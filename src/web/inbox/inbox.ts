@@ -754,23 +754,8 @@ ${drafts.get(id)}` : ''}`);
         h('label', { class: 'head-field' }, h('span', { class: 'head-label' }, 'Group'), groupPicker(c, id)),
         h('label', { class: 'head-field grow' }, h('span', { class: 'head-label' }, 'Agent'), assign),
         primary),
-      thread, floatComposer(thread, composer)),
+      thread, h('div', { class: 'composer-wrap' }, composer)),
     contactPanel(c, id));
-}
-
-/**
- * The message box floats over the bottom of the thread, so messages scroll behind its
- * frosted background. The thread keeps room below its last message for the box, and
- * stays at the bottom when the box grows.
- */
-function floatComposer(thread: HTMLElement, composer: HTMLElement) {
-  const wrap = h('div', { class: 'composer-wrap' }, composer);
-  new ResizeObserver(() => {
-    const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 40;
-    thread.style.paddingBottom = `${wrap.offsetHeight + 12}px`;
-    if (atBottom) thread.scrollTop = thread.scrollHeight;
-  }).observe(wrap);
-  return wrap;
 }
 
 // ------------------------------------------------------------------ contact panel
