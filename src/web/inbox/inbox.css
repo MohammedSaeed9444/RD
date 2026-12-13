@@ -163,7 +163,7 @@ section.list { background: var(--track); }
 
 /* Conversation */
 .conversation { display: grid; grid-template-columns: 1fr 280px; min-height: 0; min-width: 0; }
-.conv-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--surface-2); }
+.conv-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--surface-2); position: relative; }
 .conv-head { display: flex; align-items: center; gap: 12px; padding: 12px 20px; background: var(--glass); border-bottom: 1px solid var(--line-soft);
   backdrop-filter: saturate(180%) blur(8px); box-shadow: 0 1px 0 rgba(16, 24, 40, .02); }
 .conv-head-text { min-width: 0; }
@@ -218,11 +218,13 @@ section.list { background: var(--track); }
 .activity::before, .activity::after { content: ""; flex: 0 0 28px; height: 1px; background: var(--line); }
 
 /* Composer: a floating, slightly raised card. */
-.composer-wrap { padding: 0 max(20px, calc((100% - 900px) / 2)) 18px; }
-.composer { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px 10px; background: var(--surface); border: 1px solid var(--composer-line); border-radius: 14px; position: relative;
+/* It floats over the bottom of the thread, frosted, so messages scroll behind it. */
+.composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 max(20px, calc((100% - 900px) / 2)) 18px; pointer-events: none; }
+.composer { pointer-events: auto; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px 10px; border: 1px solid var(--composer-line); border-radius: 14px; position: relative;
+  background: color-mix(in srgb, var(--surface) 55%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.6); backdrop-filter: blur(16px) saturate(1.6);
   box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 24px rgba(16, 24, 40, .07); transition: border-color .15s, box-shadow .15s; }
 .composer:focus-within { border-color: var(--composer-focus); box-shadow: 0 0 0 3px rgba(29, 122, 242, .12), 0 8px 24px rgba(16, 24, 40, .08); }
-.composer.note { background: var(--note-composer); border-color: var(--note-composer-line); }
+.composer.note { background: color-mix(in srgb, var(--note-composer) 60%, transparent); border-color: var(--note-composer-line); }
 .composer.note:focus-within { border-color: var(--note-composer-focus); box-shadow: 0 0 0 3px rgba(245, 158, 11, .14), 0 8px 24px rgba(16, 24, 40, .08); }
 .composer-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tabs { display: inline-flex; gap: 2px; padding: 2px; background: var(--track); border-radius: 9px; }
