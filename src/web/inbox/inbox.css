@@ -218,13 +218,17 @@ section.list { background: var(--track); }
 .activity::before, .activity::after { content: ""; flex: 0 0 28px; height: 1px; background: var(--line); }
 
 /* Composer: a floating, slightly raised card. */
-/* It floats over the bottom of the thread, frosted, so messages scroll behind it. */
-.composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 max(20px, calc((100% - 900px) / 2)) 18px; pointer-events: none; }
-.composer { pointer-events: auto; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px 10px; border: 1px solid var(--composer-line); border-radius: 14px; position: relative;
-  background: color-mix(in srgb, var(--surface) 55%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.6); backdrop-filter: blur(16px) saturate(1.6);
-  box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 24px rgba(16, 24, 40, .07); transition: border-color .15s, box-shadow .15s; }
-.composer:focus-within { border-color: var(--composer-focus); box-shadow: 0 0 0 3px rgba(29, 122, 242, .12), 0 8px 24px rgba(16, 24, 40, .08); }
-.composer.note { background: color-mix(in srgb, var(--note-composer) 60%, transparent); border-color: var(--note-composer-line); }
+/* A frosted-glass strip over the bottom of the thread (messages scroll behind it, blurred),
+   with the message card floating above it. */
+.composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px max(20px, calc((100% - 900px) / 2)) 20px;
+  background: color-mix(in srgb, var(--surface-2) 35%, transparent); -webkit-backdrop-filter: blur(20px) saturate(1.8); backdrop-filter: blur(20px) saturate(1.8);
+  border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.composer { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px 10px; background: var(--surface); border: 1px solid var(--composer-line); border-radius: 14px; position: relative;
+  box-shadow: 0 2px 6px rgba(16, 24, 40, .06), 0 14px 34px rgba(16, 24, 40, .16); transition: border-color .15s, box-shadow .15s; }
+.composer:focus-within { border-color: var(--composer-focus); box-shadow: 0 0 0 3px rgba(29, 122, 242, .12), 0 14px 34px rgba(16, 24, 40, .18); }
+/* On the dark theme the card needs a deeper shadow and a faint light edge to lift off the glass. */
+:root[data-theme="dark"] .composer { border-color: #3a3f47; box-shadow: 0 2px 6px rgba(0, 0, 0, .35), 0 16px 38px rgba(0, 0, 0, .55); }
+.composer.note { background: var(--note-composer); border-color: var(--note-composer-line); }
 .composer.note:focus-within { border-color: var(--note-composer-focus); box-shadow: 0 0 0 3px rgba(245, 158, 11, .14), 0 8px 24px rgba(16, 24, 40, .08); }
 .composer-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tabs { display: inline-flex; gap: 2px; padding: 2px; background: var(--track); border-radius: 9px; }
